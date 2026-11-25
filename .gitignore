@@ -1,34 +1,35 @@
 # Build & staging artifacts
-/build/
+/fingerprint/build/
 
 # Large offline dependencies & third-party packages
-/dependensi/
+/fingerprint/dependensi/
 
 # Test runs, archives, installers, credentials, and root-owned outputs
-/pengujian/hasil/
-/pengujian/arsip/
+/fingerprint/pengujian/hasil/
+/fingerprint/pengujian/arsip/
+/face/pengujian/
 
 # Large reverse-engineering dumps & binary caches (keep .md/.txt/.py/.sh)
-/analisis-rea/bukti/
-/analisis-rea/arsip-sesi/*.json
-/analisis-rea/arsip-sesi/*.txt
-/analisis-rea/arsip-sesi/*.log
-/analisis-rea/edge/replay/
-/analisis-rea/edge/webui/
-/analisis-rea/edge/bukti-rea-edge.json
-/analisis-rea/edge-158/display/
-/analisis-rea/edge-158/replay/
-/analisis-rea/edge-158/webui/
-/analisis-rea/edge-158/bukti-rea-lanjutan.json
-/analisis-rea/edge-ida/*.i64
-/analisis-rea/edge-ida/msedge-*
+/fingerprint/analisis-rea/bukti/
+/fingerprint/analisis-rea/arsip-sesi/*.json
+/fingerprint/analisis-rea/arsip-sesi/*.txt
+/fingerprint/analisis-rea/arsip-sesi/*.log
+/fingerprint/analisis-rea/edge/replay/
+/fingerprint/analisis-rea/edge/webui/
+/fingerprint/analisis-rea/edge/bukti-rea-edge.json
+/fingerprint/analisis-rea/edge-158/display/
+/fingerprint/analisis-rea/edge-158/replay/
+/fingerprint/analisis-rea/edge-158/webui/
+/fingerprint/analisis-rea/edge-158/bukti-rea-lanjutan.json
+/fingerprint/analisis-rea/edge-ida/*.i64
+/fingerprint/analisis-rea/edge-ida/msedge-*
 
 # Windows driver archive & proprietary binaries (keep .inf and text metadata)
-/driver-windows/*.zip
-/driver-windows/**/*.dll
-/driver-windows/**/*.exe
-/driver-windows/**/*.cat
-/driver-windows/**/*.cer
+/fingerprint/driver-windows/*.zip
+/fingerprint/driver-windows/**/*.dll
+/fingerprint/driver-windows/**/*.exe
+/fingerprint/driver-windows/**/*.cat
+/fingerprint/driver-windows/**/*.cer
 
 # General build/runtime/editor artifacts
 __pycache__/
@@ -43,4 +44,4 @@ __pycache__/
 *~
 
 # User-specific fingerprint display labels
-/konfigurasi/nama-jari.ini
+/fingerprint/konfigurasi/nama-jari.ini

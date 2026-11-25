@@ -19,7 +19,7 @@ from PyQt5.QtWidgets import (
     QMainWindow, QMessageBox, QScrollArea, QVBoxLayout, QWidget,
 )
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "fingerprint" / "aplikasi"))
 from sidik_jari import STYLE, button, card, label, update_role
 
 HELPER = "/usr/local/libexec/howdy-manager-helper"
