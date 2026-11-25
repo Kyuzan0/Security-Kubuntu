@@ -13,8 +13,9 @@ import select
 import signal
 import stat
 import sys
+import syslog
 import tempfile
-from time import monotonic, time
+from time import monotonic, sleep, time
 
 HOWDY_CONFIG = Path("/etc/howdy/config.ini")
 
@@ -113,6 +114,42 @@ def not_cancelled():
         raise HelpError("Scan cancelled.")
 
 
+def face_sharpness(cv2, gray, face):
+    top = max(0, face.top())
+    bottom = min(gray.shape[0], face.bottom())
+    left = max(0, face.left())
+    right = min(gray.shape[1], face.right())
+    if bottom <= top or right <= left:
+        return 0.0
+    crop = gray[top:bottom, left:right]
+    return float(cv2.Laplacian(crop, cv2.CV_64F).var())
+
+
+def resize_frame(cv2, frame, gray, height, rotate):
+    size = frame.shape[1 if rotate == 2 else 0]
+    ratio = height / size if size > 0 else 1.0
+    if 0 < ratio < 1.0:
+        frame = cv2.resize(frame, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
+        gray = cv2.resize(gray, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
+    return frame, gray
+
+
+def open_camera_with_retry(config, video_capture_cls):
+    device_path = config.get("video", "device_path", fallback="").strip()
+    if not device_path or not os.path.exists(device_path):
+        raise HelpError("Camera device not found. Check /etc/howdy/config.ini.")
+    last_error = None
+    for attempt in range(3):
+        not_cancelled()
+        try:
+            return video_capture_cls(config)
+        except (SystemExit, RuntimeError) as error:
+            last_error = error
+            if attempt < 2:
+                sleep(0.35)
+    raise HelpError("Howdy could not open the camera.") from last_error
+
+
 def capture(records, enrolling, target_id=None):
     last_phase = None
 
@@ -152,28 +189,32 @@ def capture(records, enrolling, target_id=None):
         gallery = [(row, np.asarray(vector)) for row in active_records for vector in row["data"]]
 
     not_cancelled()
-    camera = VideoCapture(config)
+    camera = open_camera_with_retry(config, VideoCapture)
     dim = False
     seen = False
     best_distance = None
+    enroll_samples = []
+    marginal_id = None
+    marginal_streak = 0
     try:
+        for _ in range(2):
+            not_cancelled()
+            camera.read_frame()
         set_phase("scan")
         end = monotonic() + max(3, min(timeout + 2 if enrolling else timeout, 15))
         index = 0
         while monotonic() < end:
             not_cancelled()
             frame, gray = camera.read_frame()
+            frame, gray = resize_frame(cv2, frame, gray, height, rotate)
             gray = contrast.apply(gray)
             if np.mean(gray < 32) * 100 > darkness:
                 dim = True
+                marginal_id = None
+                marginal_streak = 0
                 if not seen:
                     set_phase("dark")
                 continue
-            size = frame.shape[1 if rotate == 2 else 0]
-            ratio = height / size
-            if ratio != 1:
-                frame = cv2.resize(frame, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
-                gray = cv2.resize(gray, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
             index += 1
             if rotate == 2 or (rotate == 1 and index % 3):
                 direction = cv2.ROTATE_90_CLOCKWISE if index % (2 if rotate == 2 else 3) == 1 else cv2.ROTATE_90_COUNTERCLOCKWISE
@@ -183,14 +224,32 @@ def capture(records, enrolling, target_id=None):
             if len(faces) > 1:
                 raise HelpError("More than one face detected. Make sure only you are in view.")
             if not len(faces):
+                marginal_id = None
+                marginal_streak = 0
+                continue
+            face = faces[0].rect if cnn else faces[0]
+            if min(face.width(), face.height()) < 55:
+                marginal_id = None
+                marginal_streak = 0
+                if not seen:
+                    set_phase("closer")
+                continue
+            if face_sharpness(cv2, gray, face) < 20.0:
+                marginal_id = None
+                marginal_streak = 0
+                if not seen:
+                    set_phase("blur")
                 continue
             seen = True
             set_phase("detected")
-            face = faces[0].rect if cnn else faces[0]
             points = landmarks(frame, face)
             vector = np.asarray(encoder.compute_face_descriptor(frame, points, 1))
             if enrolling:
-                return vector.tolist()
+                if not enroll_samples or float(np.linalg.norm(vector - enroll_samples[0])) < 0.35:
+                    enroll_samples.append(vector)
+                if len(enroll_samples) >= 3:
+                    return np.mean(enroll_samples, axis=0).tolist()
+                continue
             distance, model = min(
                 ((float(np.linalg.norm(vector - known)), row) for row, known in gallery),
                 key=lambda candidate: candidate[0],
@@ -198,9 +257,25 @@ def capture(records, enrolling, target_id=None):
             if best_distance is None or distance < best_distance:
                 best_distance = distance
             if 0 < distance < threshold:
-                return model, distance, threshold
+                if distance < threshold * 0.85:
+                    return model, distance, threshold
+                if marginal_id == model["id"]:
+                    marginal_streak += 1
+                else:
+                    marginal_id = model["id"]
+                    marginal_streak = 1
+                if marginal_streak >= 2:
+                    return model, distance, threshold
+            else:
+                marginal_id = None
+                marginal_streak = 0
     finally:
-        camera.release()
+        try:
+            camera.release()
+        except Exception:
+            pass
+    if enrolling and enroll_samples:
+        return np.mean(enroll_samples, axis=0).tolist()
     if seen:
         if target_id is not None and active_records:
             target_label = active_records[0]["label"]
@@ -233,6 +308,7 @@ def operate(command, args, path):
             if row["id"] == target_id:
                 row["label"] = name
                 save_models(path, records, revision)
+                syslog.syslog(syslog.LOG_INFO, f"Renamed face id={target_id} to '{name}'")
                 emit("done", id=target_id, label=name)
                 return
         raise HelpError("That face model no longer exists.")
@@ -243,6 +319,7 @@ def operate(command, args, path):
         if len(remaining) == len(records):
             raise HelpError("That face model no longer exists.")
         save_models(path, remaining, revision)
+        syslog.syslog(syslog.LOG_INFO, f"Deleted face id={args[0]}")
         emit("done")
         return
     if command == "add" and len(args) == 1:
@@ -250,9 +327,11 @@ def operate(command, args, path):
         vector = capture(records, True)
         not_cancelled()
         emit("progress", phase="save")
-        records.append({"id": max((row["id"] for row in records), default=-1) + 1,
+        new_id = max((row["id"] for row in records), default=-1) + 1
+        records.append({"id": new_id,
                         "label": name, "time": int(time()), "data": [vector]})
         save_models(path, records, revision)
+        syslog.syslog(syslog.LOG_INFO, f"Enrolled face id={new_id} label='{name}'")
         emit("done")
         return
     if command == "test" and (not args or (len(args) == 1 and args[0].isdigit())):
@@ -266,6 +345,10 @@ def operate(command, args, path):
         elif not any(row["data"] for row in records):
             raise HelpError("Enroll a face first.")
         match, distance, threshold = capture(records, False, target_id=target_id)
+        syslog.syslog(
+            syslog.LOG_INFO,
+            f"Matched face id={match['id']} label='{match['label']}' distance={distance:.3f} limit={threshold:.3f}",
+        )
         emit("match", id=match["id"], label=match["label"],
              distance=round(distance, 3), threshold=round(threshold, 3))
         return
@@ -281,6 +364,7 @@ def cancelled_signal(_signal, _frame):
 
 
 def main():
+    syslog.openlog("howdy-manager")
     uid = int(os.environ["PKEXEC_UID"])
     username = pwd.getpwuid(uid).pw_name
     if os.geteuid() != 0 or uid < 1000 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", username):
@@ -307,11 +391,14 @@ if __name__ == "__main__":
     try:
         main()
     except HelpError as error:
+        syslog.syslog(syslog.LOG_WARNING, str(error))
         emit("error", message=str(error))
         sys.exit(1)
     except SystemExit as error:
+        syslog.syslog(syslog.LOG_ERR, "Howdy could not open the camera.")
         emit("error", message="Howdy could not open the camera.")
         sys.exit(error.code)
-    except Exception:
+    except Exception as error:
+        syslog.syslog(syslog.LOG_ERR, f"Unexpected failure: {type(error).__name__}")
         emit("error", message="Howdy could not complete this request.")
         sys.exit(1)

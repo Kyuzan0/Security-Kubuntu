@@ -35,7 +35,7 @@ PlasmaCore.ColorScope {
         awaitingPassword = false
         scanningFace = scanFace
         if (scanFace) {
-            root.notification = qsTr("Look at the camera and keep your face well lit.")
+            root.notification = qsTr("Touch the fingerprint sensor or look at the camera for face unlock.")
         }
         authenticator.respond(password)
     }
@@ -128,10 +128,7 @@ PlasmaCore.ColorScope {
         }
 
         function onInfoMessage(msg) {
-            if (root.notification) {
-                root.notification += "\n"
-            }
-            root.notification += msg;
+            root.notification = msg;
             lockScreenUi.hadPrompt = true;
         }
 

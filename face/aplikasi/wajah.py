@@ -29,6 +29,8 @@ PHASE_HINTS = {
     "prepare": ("Preparing camera…", "active", "muted"),
     "scan": ("Look straight at the camera and hold still.", "active", "muted"),
     "dark": ("Lighting looks dim. Add more light in front of you.", "warning", "warning"),
+    "closer": ("Move slightly closer to the camera.", "warning", "warning"),
+    "blur": ("Hold still so the camera can focus clearly.", "warning", "warning"),
     "detected": ("Face detected. Processing…", "present", "status"),
     "save": ("Saving face model…", "active", "status"),
 }
@@ -202,6 +204,14 @@ class HowdyRunner(QObject):
         self._process.readyReadStandardOutput.connect(self._read_output)
         self._process.finished.connect(self._finished)
         self._process.errorOccurred.connect(self._error)
+        self._term_timer = QTimer(self)
+        self._term_timer.setSingleShot(True)
+        self._term_timer.setInterval(1500)
+        self._term_timer.timeout.connect(self._force_stop)
+        self._kill_timer = QTimer(self)
+        self._kill_timer.setSingleShot(True)
+        self._kill_timer.setInterval(3500)
+        self._kill_timer.timeout.connect(self._force_kill)
 
     @property
     def busy(self):
@@ -210,6 +220,8 @@ class HowdyRunner(QObject):
     def start(self, operation, *args):
         if self.operation is not None:
             return False
+        self._term_timer.stop()
+        self._kill_timer.stop()
         self.operation = operation
         self._buffer = b""
         self._result = None
@@ -224,11 +236,16 @@ class HowdyRunner(QObject):
             return
         self._cancelled = True
         self._process.closeWriteChannel()
-        QTimer.singleShot(1500, self._force_stop)
+        self._term_timer.start()
+        self._kill_timer.start()
 
     def _force_stop(self):
         if self._cancelled and self._process.state() != QProcess.NotRunning:
             self._process.terminate()
+
+    def _force_kill(self):
+        if self._cancelled and self._process.state() != QProcess.NotRunning:
+            self._process.kill()
 
     def _read_output(self):
         self._buffer += bytes(self._process.readAllStandardOutput())
@@ -248,6 +265,8 @@ class HowdyRunner(QObject):
             self._finished(127, QProcess.CrashExit)
 
     def _finished(self, code, _status):
+        self._term_timer.stop()
+        self._kill_timer.stop()
         self._read_output()
         self._process.readAllStandardError()
         operation, self.operation = self.operation, None

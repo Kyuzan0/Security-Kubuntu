@@ -5,7 +5,7 @@
 auth    sufficient                      pam_unix.so nullok try_first_pass
 
 # Opsi 2: Verifikasi sidik jari setelah percobaan kata sandi.
-auth    sufficient                      pam_fprintd.so max-tries=2 timeout=10
+auth    sufficient                      pam_fprintd.so max-tries=2 timeout=6
 
 # Opsi 3: Pindai wajah setelah percobaan sidik jari.
 auth    [success=done default=ignore]   /usr/lib/security/howdy/pam_howdy.so
