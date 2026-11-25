@@ -35,7 +35,7 @@ PlasmaCore.ColorScope {
         awaitingPassword = false
         scanningFace = scanFace
         if (scanFace) {
-            root.notification = qsTr("Touch the fingerprint sensor or look at the camera for face unlock.")
+            root.notification = qsTr("Look at the camera and keep your face well lit.")
         }
         authenticator.respond(password)
     }
@@ -405,7 +405,7 @@ PlasmaCore.ColorScope {
                         enabled: lockScreenUi.awaitingPassword
                         onClicked: {
                             mainBlock.mainPasswordBox.clear()
-                            lockScreenUi.submitAuthentication("", true)
+                            lockScreenUi.submitAuthentication("__BIOMETRIC_FACE__", true)
                         }
                     },
                     ActionButton {

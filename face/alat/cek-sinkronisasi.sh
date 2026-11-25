@@ -6,6 +6,9 @@ project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 helper_src="$project_dir/aplikasi/howdy-manager-helper"
 helper_dst="/usr/local/libexec/howdy-manager-helper"
 
+route_src="$project_dir/aplikasi/pam-biometric-route"
+route_dst="/usr/local/libexec/pam-biometric-route"
+
 policy_src="$project_dir/aplikasi/id.local.howdy-manager.policy"
 policy_dst="/usr/share/polkit-1/actions/id.local.howdy-manager.policy"
 
@@ -41,6 +44,7 @@ check_sync() {
 
 echo "=== 1. Sinkronisasi File Face Manager & Howdy ==="
 check_sync "howdy-manager-helper" "$helper_src" "$helper_dst"
+check_sync "pam-biometric-route" "$route_src" "$route_dst"
 check_sync "polkit policy" "$policy_src" "$policy_dst"
 check_sync "howdy config.ini" "$config_src" "$config_dst"
 

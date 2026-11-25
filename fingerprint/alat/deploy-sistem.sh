@@ -17,8 +17,9 @@ kwallet_pam="$project_dir/konfigurasi/kwallet-fingerprint/kwallet-fingerprint.pa
 kwallet_policy="$project_dir/konfigurasi/kwallet-fingerprint/org.local.kwallet-fingerprint.policy"
 kde_pam="$project_dir/konfigurasi/kde.pam"
 sddm_pam="$project_dir/konfigurasi/sddm/sddm.pam"
+pam_route="$project_dir/../face/aplikasi/pam-biometric-route"
 
-for src in "$libfprint_so" "$sddm_login" "$lockscreen_ui" "$kwallet_helper" "$kwallet_gui" "$kwallet_pam" "$kwallet_policy" "$kde_pam" "$sddm_pam"; do
+for src in "$libfprint_so" "$sddm_login" "$lockscreen_ui" "$kwallet_helper" "$kwallet_gui" "$kwallet_pam" "$kwallet_policy" "$kde_pam" "$sddm_pam" "$pam_route"; do
     if [[ ! -f "$src" ]]; then
         echo "File sumber tidak ditemukan: $src" >&2
         exit 1
@@ -34,6 +35,7 @@ install -Dm644 "$kwallet_pam" /etc/pam.d/kwallet-fingerprint
 install -Dm644 "$kwallet_policy" /usr/share/polkit-1/actions/org.local.kwallet-fingerprint.policy
 install -Dm644 "$kde_pam" /etc/pam.d/kde
 install -Dm644 "$sddm_pam" /etc/pam.d/sddm
+install -Dm755 "$pam_route" /usr/local/libexec/pam-biometric-route
 
 systemctl daemon-reload
 systemctl restart fprintd.service
