@@ -126,6 +126,7 @@ void fpc_disum_session_set_timeout_source (
  */
 void fpc_disum_session_set_timeouts (
     FpcDisumSession *session, guint handshake_ms, guint reopen_ms, guint capture_window_ms);
+void fpc_disum_session_set_no_touch_retries (FpcDisumSession *session, guint retries);
 
 /*
  * Called once while a capture waits, when the device reports the touch that makes
@@ -136,6 +137,9 @@ void fpc_disum_session_set_timeouts (
 typedef void (*FpcDisumTouchFunc) (gpointer user_data);
 void fpc_disum_session_set_touch_handler (
     FpcDisumSession *session, FpcDisumTouchFunc handler, gpointer user_data);
+typedef void (*FpcDisumFingerUpFunc) (gpointer user_data);
+void fpc_disum_session_set_finger_up_handler (
+    FpcDisumSession *session, FpcDisumFingerUpFunc handler, gpointer user_data);
 
 /*
  * Called once when ARM completed successfully with its four-byte payload.  The

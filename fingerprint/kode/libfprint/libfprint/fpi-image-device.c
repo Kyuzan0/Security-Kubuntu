@@ -343,11 +343,12 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
       fpi_device_enroll_progress (device, priv->enroll_stage,
                                   g_steal_pointer (&print), error);
 
-      /* Start another scan or deactivate. */
+      /* Start another scan or deactivate once the finger is lifted. */
       if (priv->enroll_stage == fp_device_get_nr_enroll_stages (device))
         {
           fp_image_device_maybe_complete_action (self, g_steal_pointer (&error));
-          fpi_image_device_deactivate (self, FALSE);
+          if (!priv->finger_present)
+            fpi_image_device_deactivate (self, FALSE);
         }
       else
         {
@@ -496,7 +497,9 @@ fpi_image_device_report_finger_status (FpImageDevice *self,
        */
       fp_image_device_change_state (self, FPI_IMAGE_DEVICE_STATE_IDLE);
 
-      if (action != FPI_DEVICE_ACTION_ENROLL)
+      if (action != FPI_DEVICE_ACTION_ENROLL
+          || (!priv->minutiae_scan_active
+              && priv->enroll_stage == fp_device_get_nr_enroll_stages (device)))
         fpi_image_device_deactivate (self, FALSE);
       else
         fp_image_device_enroll_maybe_await_finger_on (self);

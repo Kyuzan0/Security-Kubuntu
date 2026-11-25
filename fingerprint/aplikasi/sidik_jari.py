@@ -378,8 +378,14 @@ class EnrollmentDialog(QDialog):
                                    "keeping part of that area on the sensor.")
             self.art.set_state("warning")
             update_role(self.hint, "warning")
-            self.hint.setText(self._scan_hint if self._can_touch
-                              else "Scan not accepted. Lift your finger completely and wait for the sensor.")
+            if self._can_touch:
+                self.hint.setText(self._scan_hint)
+            elif status == "enroll-finger-not-centered":
+                self.hint.setText("Too far from earlier scans. Lift your finger, then place it closer to a previous spot.")
+            elif status == "enroll-retry-scan":
+                self.hint.setText("Scan unclear or too close to previous spot. Lift your finger, then press firmly slightly shifted.")
+            else:
+                self.hint.setText("Scan not accepted. Lift your finger completely and wait for the sensor.")
 
     def finished_operation(self, kind, outcome, message):
         if kind != "enroll":

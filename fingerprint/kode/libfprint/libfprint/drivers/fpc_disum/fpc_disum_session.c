@@ -123,6 +123,8 @@ struct _FpcDisumSession
   guint handshake_ms;
   guint reopen_ms;
   guint window_ms;
+  guint no_touch_retries;
+  guint no_touch_retries_left;
 
   SessionState state;
   OperationKind operation;
@@ -175,6 +177,8 @@ struct _FpcDisumSession
 
   FpcDisumTouchFunc touch_handler;
   gpointer touch_data;
+  FpcDisumFingerUpFunc finger_up_handler;
+  gpointer finger_up_data;
   FpcDisumArmCompleteFunc arm_complete_handler;
   gpointer arm_complete_data;
 
@@ -1396,10 +1400,16 @@ on_event_frame (const FpcDisumFrame *frame, gpointer user_data)
           return;
         }
       break;
+    case EVT_FINGER_UP:
+      if (self->finger_up_handler != NULL)
+        {
+          used = TRUE;
+          self->finger_up_handler (self->finger_up_data);
+        }
+      break;
     case EVT_HELLO:
     case EVT_INIT_RESULT:
     case EVT_DEAD_PIXEL_REPORT:
-    case EVT_FINGER_UP:
     case EVT_USB_LOGS:
     case EVT_TLS_KEY:
     case EVT_REFRESH_SENSOR:
@@ -1630,6 +1640,14 @@ on_timeout (gpointer user_data)
       finish_operation (self, FPC_DISUM_SESSION_ERROR_TLS, "the handshake made no progress");
       break;
     case ST_CAPTURE_WAIT_TOUCH:
+      if (self->no_touch_retries_left > 0)
+        {
+          self->no_touch_retries_left--;
+          self->state = ST_CAPTURE_ARM;
+          if (self->pending_ops == 0)
+            session_step (self);
+          break;
+        }
       finish_operation (
           self, FPC_DISUM_SESSION_ERROR_NO_TOUCH, "no touch event arrived within the window");
       break;
@@ -1858,6 +1876,15 @@ fpc_disum_session_set_timeouts (
 }
 
 void
+fpc_disum_session_set_no_touch_retries (FpcDisumSession *self, guint retries)
+{
+  g_return_if_fail (self != NULL);
+  g_return_if_fail (self->state == ST_NONE);
+
+  self->no_touch_retries = retries;
+}
+
+void
 fpc_disum_session_set_touch_handler (
     FpcDisumSession *self, FpcDisumTouchFunc handler, gpointer user_data)
 {
@@ -1866,6 +1893,17 @@ fpc_disum_session_set_touch_handler (
 
   self->touch_handler = handler;
   self->touch_data = user_data;
+}
+
+void
+fpc_disum_session_set_finger_up_handler (
+    FpcDisumSession *self, FpcDisumFingerUpFunc handler, gpointer user_data)
+{
+  g_return_if_fail (self != NULL);
+  g_return_if_fail (self->state == ST_NONE);
+
+  self->finger_up_handler = handler;
+  self->finger_up_data = user_data;
 }
 
 void
@@ -1956,6 +1994,7 @@ fpc_disum_session_capture_async (
   self->operation = OP_CAPTURE;
   self->capture_done = done;
   self->done_data = user_data;
+  self->no_touch_retries_left = self->no_touch_retries;
   self->state = ST_CAPTURE_ARM;
 
   session_step (self);

@@ -49,9 +49,10 @@ struct deserializer<SigfmImgInfo> : public std::true_type {
 
 namespace {
 constexpr auto distance_match = 0.75;
-constexpr auto length_match = 0.05;
-constexpr auto angle_match = 0.05;
+constexpr auto length_match = 0.07;
+constexpr auto angle_match = 0.07;
 constexpr auto min_match = 5;
+constexpr auto min_coverage_match = 4;
 struct match {
     cv::Point2i p1;
     cv::Point2i p2;
@@ -105,10 +106,13 @@ SigfmImgInfo* sigfm_extract(const SigfmPix* pix, int width, int height)
 {
     try {
         const cv::Mat img(height, width, CV_8UC1, (void*)pix);
+        cv::Mat enhanced;
+        const cv::Size grid = (width <= 80 && height >= 120) ? cv::Size(4, 8) : cv::Size(8, 8);
+        cv::createCLAHE(2.5, grid)->apply(img, enhanced);
 
         std::vector<cv::KeyPoint> pts;
         cv::Mat descs;
-        cv::SIFT::create()->detectAndCompute(img, cv::Mat(), pts, descs);
+        cv::SIFT::create(0, 3, 0.02, 20.0, 1.2)->detectAndCompute(enhanced, cv::Mat(), pts, descs);
 
         auto* info = new SigfmImgInfo{pts, descs};
         return info;
@@ -139,7 +143,7 @@ int sigfm_relative_offset(SigfmImgInfo* enrolled, SigfmImgInfo* frame,
             ys.push_back(cvRound(fp.y - ep.y));
         }
 
-        if (xs.size() < min_match)
+        if (xs.size() < min_coverage_match)
             return 0;
 
         auto median = [](std::vector<int> values) {

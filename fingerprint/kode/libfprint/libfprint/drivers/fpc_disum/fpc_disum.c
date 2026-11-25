@@ -31,11 +31,13 @@
 #define FPC_DISUM_VID 0x10a5
 #define FPC_DISUM_PID 0x9201
 #define FPC_DISUM_BCD_DEVICE 0x0250
-#define FPC_DISUM_E340_ENROLL_RELEASE_MS 1100
-#define FPC_DISUM_E340_ENROLL_STAGES 8
-#define FPC_DISUM_E340_SCORE_THRESHOLD 6
-#define FPC_DISUM_E340_COVERAGE_SHIFT_X 5
-#define FPC_DISUM_E340_COVERAGE_SHIFT_Y 8
+#define FPC_DISUM_E340_ENROLL_RELEASE_MS 700
+#define FPC_DISUM_E340_ENROLL_STAGES 6
+#define FPC_DISUM_E340_SCORE_THRESHOLD 8
+#define FPC_DISUM_E340_COVERAGE_SHIFT_X 3
+#define FPC_DISUM_E340_COVERAGE_SHIFT_Y 5
+#define FPC_DISUM_E340_CAPTURE_WINDOW_MS 60000
+#define FPC_DISUM_E340_NO_TOUCH_RETRIES 2
 
 typedef enum
 {
@@ -248,6 +250,18 @@ dev_touch (gpointer user_data)
   fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (self), TRUE);
 }
 
+static void
+dev_finger_up (gpointer user_data)
+{
+  FpiDeviceFpcDisum *self = user_data;
+
+  if (self->enroll_release_source != NULL)
+    {
+      g_clear_pointer (&self->enroll_release_source, g_source_destroy);
+      dev_enroll_release (FP_DEVICE (self), NULL);
+    }
+}
+
 /* ARM completed with its four payload bytes; the session is now armed and
  * waiting for the touch.  Only a capture may be announced: an ARM during
  * initialisation or cleanup is never a cue for the operator. */
@@ -367,6 +381,12 @@ dev_open (FpImageDevice *dev)
   fpc_disum_session_set_diagnostics (self->session, self->diagnostics);
   fpc_disum_session_set_touch_handler (self->session, dev_touch, self);
   fpc_disum_session_set_arm_complete_handler (self->session, dev_arm_complete, self);
+  if (self->transport->e340)
+    {
+      fpc_disum_session_set_timeouts (self->session, 0, 0, FPC_DISUM_E340_CAPTURE_WINDOW_MS);
+      fpc_disum_session_set_no_touch_retries (self->session, FPC_DISUM_E340_NO_TOUCH_RETRIES);
+      fpc_disum_session_set_finger_up_handler (self->session, dev_finger_up, self);
+    }
 
   /* An open has no deactivate to rely on, so a cancellation has to reach the
    * initialisation directly. */

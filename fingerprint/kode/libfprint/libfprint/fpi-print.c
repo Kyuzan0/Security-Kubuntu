@@ -333,7 +333,7 @@ fpi_print_sigfm_coverage (FpPrint *print,
       fp_dbg ("sigfm coverage %u/%u: matches=%d dx=%d dy=%d", i, print->prints->len,
               matches, dx, dy);
 
-      if (matches >= 5)
+      if (matches >= 4)
         {
           any_overlap = TRUE;
           if (ABS (dx) < min_shift_x && ABS (dy) < min_shift_y)
