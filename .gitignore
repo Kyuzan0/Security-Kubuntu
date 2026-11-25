@@ -41,3 +41,6 @@ __pycache__/
 *.deb
 *.swp
 *~
+
+# User-specific fingerprint display labels
+/konfigurasi/nama-jari.ini
