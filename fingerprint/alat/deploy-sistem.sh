@@ -13,6 +13,7 @@ sddm_login="$project_dir/konfigurasi/sddm/Login.qml"
 sddm_clock="$project_dir/konfigurasi/sddm/Clock.qml"
 sddm_session="$project_dir/konfigurasi/sddm/SessionManagementScreen.qml"
 lockscreen_ui="$project_dir/konfigurasi/WhiteSur-dark-LockScreenUi.qml"
+lockscreen_mainblock="$project_dir/konfigurasi/lockscreen/MainBlock.qml"
 kwallet_helper="$project_dir/aplikasi/kwallet-fingerprint/kwallet-fingerprint"
 kwallet_gui="$project_dir/aplikasi/kwallet-fingerprint/kwallet-fingerprint-gui"
 kwallet_pam="$project_dir/konfigurasi/kwallet-fingerprint/kwallet-fingerprint.pam"
@@ -21,7 +22,7 @@ kde_pam="$project_dir/konfigurasi/kde.pam"
 sddm_pam="$project_dir/konfigurasi/sddm/sddm.pam"
 pam_route="$project_dir/../face/aplikasi/pam-biometric-route"
 
-for src in "$libfprint_so" "$sddm_login" "$sddm_clock" "$sddm_session" "$lockscreen_ui" "$kwallet_helper" "$kwallet_gui" "$kwallet_pam" "$kwallet_policy" "$kde_pam" "$sddm_pam" "$pam_route"; do
+for src in "$libfprint_so" "$sddm_login" "$sddm_clock" "$sddm_session" "$lockscreen_ui" "$lockscreen_mainblock" "$kwallet_helper" "$kwallet_gui" "$kwallet_pam" "$kwallet_policy" "$kde_pam" "$sddm_pam" "$pam_route"; do
     if [[ ! -f "$src" ]]; then
         echo "File sumber tidak ditemukan: $src" >&2
         exit 1
@@ -33,6 +34,9 @@ install -Dm644 "$sddm_login" /usr/share/sddm/themes/WhiteSur-dark/Login.qml
 install -Dm644 "$sddm_clock" /usr/share/sddm/themes/WhiteSur-dark/components/Clock.qml
 install -Dm644 "$sddm_session" /usr/share/sddm/themes/WhiteSur-dark/components/SessionManagementScreen.qml
 install -Dm644 "$lockscreen_ui" /usr/share/plasma/look-and-feel/com.github.vinceliuice.WhiteSur-dark/contents/lockscreen/LockScreenUi.qml
+install -Dm644 "$lockscreen_mainblock" /usr/share/plasma/look-and-feel/com.github.vinceliuice.WhiteSur-dark/contents/lockscreen/MainBlock.qml
+install -Dm644 "$sddm_clock" /usr/share/plasma/look-and-feel/com.github.vinceliuice.WhiteSur-dark/contents/components/Clock.qml
+install -Dm644 "$sddm_session" /usr/share/plasma/look-and-feel/com.github.vinceliuice.WhiteSur-dark/contents/components/SessionManagementScreen.qml
 install -Dm755 "$kwallet_helper" /usr/local/libexec/kwallet-fingerprint
 install -Dm755 "$kwallet_gui" /usr/local/libexec/kwallet-fingerprint-gui
 install -Dm644 "$kwallet_pam" /etc/pam.d/kwallet-fingerprint

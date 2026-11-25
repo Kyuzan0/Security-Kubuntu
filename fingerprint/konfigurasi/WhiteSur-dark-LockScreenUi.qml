@@ -27,6 +27,7 @@ PlasmaCore.ColorScope {
     property bool hadPrompt: false;
     property bool awaitingPassword: false
     property bool scanningFace: false
+    property bool scanningFingerprint: false
 
     function submitAuthentication(password, scanFace) {
         if (!awaitingPassword) {
@@ -34,6 +35,7 @@ PlasmaCore.ColorScope {
         }
         awaitingPassword = false
         scanningFace = scanFace
+        scanningFingerprint = (!scanFace && password.length === 0)
         if (scanFace) {
             root.notification = qsTr("Look at the camera and keep your face well lit.")
         }
@@ -110,6 +112,7 @@ PlasmaCore.ColorScope {
             }
             lockScreenUi.awaitingPassword = false
             lockScreenUi.scanningFace = false
+            lockScreenUi.scanningFingerprint = false
             graceLockTimer.restart();
             notificationRemoveTimer.restart();
             rejectPasswordAnimation.start();
@@ -119,6 +122,7 @@ PlasmaCore.ColorScope {
         function onSucceeded() {
             lockScreenUi.awaitingPassword = false
             lockScreenUi.scanningFace = false
+            lockScreenUi.scanningFingerprint = false
             if (lockScreenUi.hadPrompt) {
                 Qt.quit();
             } else {
@@ -193,7 +197,7 @@ PlasmaCore.ColorScope {
 
         property bool calledUnlock: false
         property bool uiVisible: true
-        property bool blockUI: lockScreenUi.scanningFace || lockScreenUi.confirmAction !== "" || mainStack.depth > 1 || mainBlock.mainPasswordBox.text.length > 0 || inputPanel.keyboardActive
+        property bool blockUI: lockScreenUi.scanningFace || lockScreenUi.scanningFingerprint || lockScreenUi.confirmAction !== "" || mainStack.depth > 1 || mainBlock.mainPasswordBox.text.length > 0 || inputPanel.keyboardActive
 
         x: parent.x
         y: parent.y
@@ -387,27 +391,19 @@ PlasmaCore.ColorScope {
                     return parts.join(" • ");
                 }
 
+                biometricEnabled: lockScreenUi.awaitingPassword
+                biometricMode: lockScreenUi.scanningFace ? "face" : (lockScreenUi.scanningFingerprint ? "fingerprint" : "")
                 onPasswordResult: lockScreenUi.submitAuthentication(password, false)
+                onFingerprintRequested: {
+                    mainBlock.mainPasswordBox.clear()
+                    lockScreenUi.submitAuthentication("", false)
+                }
+                onFaceRequested: {
+                    mainBlock.mainPasswordBox.clear()
+                    lockScreenUi.submitAuthentication("__BIOMETRIC_FACE__", true)
+                }
 
                 actionItems: [
-                    ActionButton {
-                        text: qsTr("Fingerprint")
-                        iconSource: "fingerprint"
-                        enabled: lockScreenUi.awaitingPassword
-                        onClicked: {
-                            mainBlock.mainPasswordBox.clear()
-                            lockScreenUi.submitAuthentication("", false)
-                        }
-                    },
-                    ActionButton {
-                        text: lockScreenUi.scanningFace ? qsTr("Scanning Face…") : qsTr("Face Unlock")
-                        iconSource: Qt.resolvedUrl("../assets/lockscreen/face-scan.svg")
-                        enabled: lockScreenUi.awaitingPassword
-                        onClicked: {
-                            mainBlock.mainPasswordBox.clear()
-                            lockScreenUi.submitAuthentication("__BIOMETRIC_FACE__", true)
-                        }
-                    },
                     ActionButton {
                         text: i18nd("plasma_lookandfeel_org.kde.lookandfeel", "Sleep")
                         iconSource: Qt.resolvedUrl("../assets/lockscreen/sleep.svg")
