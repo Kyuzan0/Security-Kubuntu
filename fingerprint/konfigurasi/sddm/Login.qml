@@ -1,7 +1,7 @@
 import "components"
 
-import QtQuick 2.0
-import QtQuick.Layouts 1.2
+import QtQuick 2.15
+import QtQuick.Layouts 1.15
 import QtQuick.Controls.Styles 1.4
 
 import org.kde.plasma.core 2.0 as PlasmaCore
@@ -11,15 +11,15 @@ SessionManagementScreen {
     id: loginScreen
 
     property bool checkingBiometrics: false
+    property string biometricMode: ""
     property string loginUsername: showUsernamePrompt ? userNameInput.text : userList.selectedUser
     property bool showUsernamePrompt: !showUserList
     property int usernameFontSize
     property string usernameFontColor
     property string lastUserName
-    property bool passwordFieldOutlined: config.PasswordFieldOutlined == "true"
     property bool hidePasswordRevealIcon: config.HidePasswordRevealIcon == "false"
-    property int visibleBoundary: mapFromItem(loginButton, 0, 0).y
-    onHeightChanged: visibleBoundary = mapFromItem(loginButton, 0, 0).y + loginButton.height + units.smallSpacing
+    property int visibleBoundary: mapFromItem(passwordBox, 0, 0).y
+    onHeightChanged: visibleBoundary = mapFromItem(passwordBox, 0, 0).y + passwordBox.height + PlasmaCore.Units.smallSpacing
 
     readonly property alias mainPasswordBox: passwordBox
 
@@ -31,23 +31,32 @@ SessionManagementScreen {
         }
     }
 
-    /*
-    * Login has been requested with the following username and password
-    * If username field is visible, it will be taken from that, otherwise from the "name" property of the currentIndex
-    */
-    function startLogin(useBiometrics) {
+    function startLogin(mode) {
         if (checkingBiometrics || !loginUsername) {
             return;
         }
 
-        const password = useBiometrics ? "" : passwordBox.text;
-        checkingBiometrics = password.length === 0;
+        var password = "";
+        if (mode === "face") {
+            password = "__BIOMETRIC_FACE__";
+            biometricMode = "face";
+            biometricFallbackTimer.interval = 12000;
+        } else if (mode === "fingerprint" || passwordBox.text.length === 0) {
+            password = "";
+            biometricMode = "fingerprint";
+            biometricFallbackTimer.interval = 45000;
+        } else {
+            password = passwordBox.text;
+            biometricMode = "";
+        }
+
+        checkingBiometrics = (mode === "face" || mode === "fingerprint" || password.length === 0);
         if (checkingBiometrics) {
             passwordBox.text = "";
             biometricFallbackTimer.restart();
         } else {
             biometricFallbackTimer.stop();
-            loginButton.forceActiveFocus();
+            passwordBox.forceActiveFocus();
         }
         loginRequest(loginUsername, password);
     }
@@ -55,19 +64,26 @@ SessionManagementScreen {
     PlasmaComponents.TextField {
         id: userNameInput
         Layout.fillWidth: true
-        font.pointSize: fontSize + 1
-        opacity: 0.5
+        Layout.preferredHeight: 36
+        font.pointSize: fontSize
+        font.family: config.Font || "Noto Sans"
         text: lastUserName
         visible: showUsernamePrompt
-        focus: showUsernamePrompt && !lastUserName //if there's a username prompt it gets focus first, otherwise password does
+        focus: showUsernamePrompt && !lastUserName
         placeholderText: i18nd("plasma_lookandfeel_org.kde.lookandfeel", "Username")
 
         style: TextFieldStyle {
-            textColor: "black"
-            placeholderTextColor: "black"
+            textColor: "white"
+            placeholderTextColor: Qt.rgba(1, 1, 1, 0.72)
+            padding {
+                left: 16
+                right: 16
+            }
             background: Rectangle {
-                radius: 100
-                color: "white"
+                radius: height / 2
+                color: Qt.rgba(1, 1, 1, 0.22)
+                border.color: userNameInput.activeFocus ? Qt.rgba(1, 1, 1, 0.7) : Qt.rgba(1, 1, 1, 0.38)
+                border.width: 1
             }
         }
     }
@@ -75,25 +91,29 @@ SessionManagementScreen {
     PlasmaComponents.TextField {
         id: passwordBox
         Layout.fillWidth: true
-        font.pointSize: fontSize + 1
-        opacity: passwordFieldOutlined ? 1.0 : 0.5
+        Layout.preferredHeight: 36
+        font.pointSize: fontSize
         font.family: config.Font || "Noto Sans"
-        placeholderText: config.PasswordFieldPlaceholderText == "Password" ? i18nd("plasma_lookandfeel_org.kde.lookandfeel", "Password") : config.PasswordFieldPlaceholderText
+        placeholderText: config.PasswordFieldPlaceholderText || i18nd("plasma_lookandfeel_org.kde.lookandfeel", "Enter Password")
         focus: !showUsernamePrompt || lastUserName
         echoMode: TextInput.Password
         readOnly: loginScreen.checkingBiometrics
         revealPasswordButtonShown: hidePasswordRevealIcon
-        onAccepted: startLogin(false)
+        onAccepted: startLogin("password")
 
         style: TextFieldStyle {
-            textColor: passwordFieldOutlined ? "white" : "black"
-            placeholderTextColor: passwordFieldOutlined ? "white" : "white"
-            passwordCharacter: config.PasswordFieldCharacter == "" ? "●" : config.PasswordFieldCharacter
+            textColor: "white"
+            placeholderTextColor: Qt.rgba(1, 1, 1, 0.72)
+            passwordCharacter: config.PasswordFieldCharacter || "●"
+            padding {
+                left: 16
+                right: 36
+            }
             background: Rectangle {
-                radius: 100
-                border.color: "white"
+                radius: height / 2
+                color: Qt.rgba(1, 1, 1, 0.22)
+                border.color: passwordBox.activeFocus ? Qt.rgba(1, 1, 1, 0.7) : Qt.rgba(1, 1, 1, 0.38)
                 border.width: 1
-                color: "white"
             }
         }
 
@@ -102,86 +122,198 @@ SessionManagementScreen {
         }
 
         Keys.onPressed: {
-            if (event.key == Qt.Key_Left && !text) {
+            if (event.key === Qt.Key_Left && !text) {
                 userList.decrementCurrentIndex();
-                event.accepted = true
+                event.accepted = true;
             }
-            if (event.key == Qt.Key_Right && !text) {
+            if (event.key === Qt.Key_Right && !text) {
                 userList.incrementCurrentIndex();
-                event.accepted = true
-            }
-        }
-
-        Keys.onReleased: {
-            if (loginButton.opacity == 0 && length > 0) {
-                showLoginButton.start()
-            }
-            if (loginButton.opacity > 0 && length == 0) {
-                hideLoginButton.start()
+                event.accepted = true;
             }
         }
 
         Connections {
             target: sddm
-            onLoginFailed: {
+            function onLoginFailed() {
                 biometricFallbackTimer.stop()
                 loginScreen.checkingBiometrics = false
+                loginScreen.biometricMode = ""
                 passwordBox.selectAll()
                 passwordBox.forceActiveFocus()
             }
         }
-    }
 
-    Timer {
-        id: biometricFallbackTimer
-        interval: 20000
-        repeat: false
-        onTriggered: {
-            loginScreen.checkingBiometrics = false
-            passwordBox.forceActiveFocus()
+        Timer {
+            id: biometricFallbackTimer
+            interval: 45000
+            repeat: false
+            onTriggered: {
+                loginScreen.checkingBiometrics = false
+                loginScreen.biometricMode = ""
+                passwordBox.forceActiveFocus()
+            }
+        }
+
+        Image {
+            id: loginButton
+            source: "assets/login.svgz"
+            smooth: true
+            width: 24
+            height: 24
+            sourceSize: Qt.size(24, 24)
+            anchors {
+                right: parent.right
+                rightMargin: 6
+                verticalCenter: parent.verticalCenter
+            }
+            visible: opacity > 0
+            opacity: passwordBox.text.length > 0 && !loginScreen.checkingBiometrics ? 0.9 : 0
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: 120
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: loginScreen.startLogin("password")
+            }
         }
     }
 
-    ActionButton {
+    Text {
+        Layout.alignment: Qt.AlignHCenter
+        Layout.topMargin: 2
+        font.pointSize: Math.max(8, loginScreen.fontSize - 2)
+        font.family: config.Font || "Noto Sans"
+        color: Qt.rgba(1, 1, 1, 0.82)
+        horizontalAlignment: Text.AlignHCenter
+        text: {
+            if (loginScreen.biometricMode === "fingerprint") {
+                return qsTr("Touch sensor to unlock…")
+            }
+            if (loginScreen.biometricMode === "face") {
+                return qsTr("Look at the camera…")
+            }
+            return qsTr("Touch ID, Face ID, or Enter Password")
+        }
+    }
+
+    RowLayout {
         Layout.alignment: Qt.AlignHCenter
         Layout.topMargin: PlasmaCore.Units.smallSpacing
-        iconSize: PlasmaCore.Units.gridUnit * 2
-        fontSize: loginScreen.fontSize - 1
-        iconSource: "fingerprint"
-        text: loginScreen.checkingBiometrics ? qsTr("Touch the fingerprint sensor") : qsTr("Fingerprint / Face")
-        enabled: !loginScreen.checkingBiometrics && loginScreen.loginUsername.length > 0
-        onClicked: loginScreen.startLogin(true)
-    }
+        spacing: 10
 
-    Image {
-        id: loginButton
-        source: "assets/login.svgz"
-        smooth: true
-        sourceSize: Qt.size(passwordBox.height, passwordBox.height)
-        anchors {
-            left: passwordBox.right
-            verticalCenter: passwordBox.verticalCenter
+        Rectangle {
+            id: touchIdPill
+            property bool hovered: touchIdMouse.containsMouse
+            property bool pressed: touchIdMouse.containsPress
+            property bool active: loginScreen.biometricMode === "fingerprint"
+
+            implicitWidth: touchIdRow.implicitWidth + 24
+            height: 32
+            radius: 16
+            opacity: enabled ? 1.0 : 0.55
+            enabled: !loginScreen.checkingBiometrics && loginScreen.loginUsername.length > 0
+            activeFocusOnTab: true
+            color: active
+                   ? Qt.rgba(1, 1, 1, 0.34)
+                   : (pressed ? Qt.rgba(1, 1, 1, 0.30) : (hovered ? Qt.rgba(1, 1, 1, 0.25) : Qt.rgba(1, 1, 1, 0.16)))
+            border.width: 1
+            border.color: active || activeFocus ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(1, 1, 1, 0.34)
+
+            Behavior on color {
+                ColorAnimation { duration: 120 }
+            }
+
+            RowLayout {
+                id: touchIdRow
+                anchors.centerIn: parent
+                spacing: 6
+
+                PlasmaCore.IconItem {
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                    source: "fingerprint"
+                    colorGroup: PlasmaCore.Theme.ComplementaryColorGroup
+                }
+
+                Text {
+                    text: touchIdPill.active ? qsTr("Scanning…") : qsTr("Touch ID")
+                    color: "white"
+                    font.pointSize: Math.max(8, loginScreen.fontSize - 1)
+                    font.family: config.Font || "Noto Sans"
+                }
+            }
+
+            MouseArea {
+                id: touchIdMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: loginScreen.startLogin("fingerprint")
+            }
+
+            Keys.onReturnPressed: loginScreen.startLogin("fingerprint")
+            Keys.onEnterPressed: loginScreen.startLogin("fingerprint")
+            Keys.onSpacePressed: loginScreen.startLogin("fingerprint")
         }
-        anchors.leftMargin: 8
-        visible: opacity > 0
-        opacity: 0
-        MouseArea {
-            anchors.fill: parent
-            onClicked: startLogin(false)
-        }
-        PropertyAnimation {
-            id: showLoginButton
-            target: loginButton
-            properties: "opacity"
-            to: 0.75
-            duration: 100
-        }
-        PropertyAnimation {
-            id: hideLoginButton
-            target: loginButton
-            properties: "opacity"
-            to: 0
-            duration: 80
+
+        Rectangle {
+            id: faceIdPill
+            property bool hovered: faceIdMouse.containsMouse
+            property bool pressed: faceIdMouse.containsPress
+            property bool active: loginScreen.biometricMode === "face"
+
+            implicitWidth: faceIdRow.implicitWidth + 24
+            height: 32
+            radius: 16
+            opacity: enabled ? 1.0 : 0.55
+            enabled: !loginScreen.checkingBiometrics && loginScreen.loginUsername.length > 0
+            activeFocusOnTab: true
+            color: active
+                   ? Qt.rgba(1, 1, 1, 0.34)
+                   : (pressed ? Qt.rgba(1, 1, 1, 0.30) : (hovered ? Qt.rgba(1, 1, 1, 0.25) : Qt.rgba(1, 1, 1, 0.16)))
+            border.width: 1
+            border.color: active || activeFocus ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(1, 1, 1, 0.34)
+
+            Behavior on color {
+                ColorAnimation { duration: 120 }
+            }
+
+            RowLayout {
+                id: faceIdRow
+                anchors.centerIn: parent
+                spacing: 6
+
+                PlasmaCore.IconItem {
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                    source: Qt.resolvedUrl("assets/face-scan.svg")
+                    colorGroup: PlasmaCore.Theme.ComplementaryColorGroup
+                }
+
+                Text {
+                    text: faceIdPill.active ? qsTr("Scanning…") : qsTr("Face ID")
+                    color: "white"
+                    font.pointSize: Math.max(8, loginScreen.fontSize - 1)
+                    font.family: config.Font || "Noto Sans"
+                }
+            }
+
+            MouseArea {
+                id: faceIdMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: loginScreen.startLogin("face")
+            }
+
+            Keys.onReturnPressed: loginScreen.startLogin("face")
+            Keys.onEnterPressed: loginScreen.startLogin("face")
+            Keys.onSpacePressed: loginScreen.startLogin("face")
         }
     }
 }
