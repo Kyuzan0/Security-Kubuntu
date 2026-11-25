@@ -52,6 +52,7 @@
 
 /* SPEC §6 step 4: a fresh list is taken 0.2 s apart within the caller's deadline. */
 #define FPC_DISUM_USB_REOPEN_RETRY_MS 200
+#define FPC_DISUM_E340_REOPEN_RETRY_MS 50
 
 /* SPEC §6 step 4: a control GET_DESCRIPTOR of the device descriptor probes a
  * candidate handle for liveness. */
@@ -1509,7 +1510,9 @@ reopen_schedule (FpcDisumUsbOp *op)
       return;
     }
 
-  op->retry_source = g_timeout_source_new (FPC_DISUM_USB_REOPEN_RETRY_MS);
+  guint retry_ms = op->transport->e340 ? FPC_DISUM_E340_REOPEN_RETRY_MS
+                                       : FPC_DISUM_USB_REOPEN_RETRY_MS;
+  op->retry_source = g_timeout_source_new (retry_ms);
   g_source_set_callback (op->retry_source, reopen_retry_cb, op, NULL);
   g_source_attach (op->retry_source, priv->main_context);
 }

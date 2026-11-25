@@ -19,18 +19,22 @@ index 9bdef15..b88d894 100644
  usb:v138Ap0006*
  usb:v138Ap0007*
 diff --git a/libfprint/drivers/fpc_disum/fpc_disum.c b/libfprint/drivers/fpc_disum/fpc_disum.c
-index 0032235..ce89368 100644
+index 0032235..941086b 100644
 --- a/libfprint/drivers/fpc_disum/fpc_disum.c
 +++ b/libfprint/drivers/fpc_disum/fpc_disum.c
-@@ -31,6 +31,7 @@
+@@ -31,6 +31,11 @@
  #define FPC_DISUM_VID 0x10a5
  #define FPC_DISUM_PID 0x9201
  #define FPC_DISUM_BCD_DEVICE 0x0250
-+#define FPC_DISUM_E340_ENROLL_RELEASE_MS 2100
++#define FPC_DISUM_E340_ENROLL_RELEASE_MS 1100
++#define FPC_DISUM_E340_ENROLL_STAGES 8
++#define FPC_DISUM_E340_SCORE_THRESHOLD 6
++#define FPC_DISUM_E340_COVERAGE_SHIFT_X 5
++#define FPC_DISUM_E340_COVERAGE_SHIFT_Y 8
  
  typedef enum
  {
-@@ -59,6 +60,7 @@ struct _FpiDeviceFpcDisum
+@@ -59,6 +64,7 @@ struct _FpiDeviceFpcDisum
    gboolean close_pending;
    /* The core asked to deactivate while a capture was running. */
    gboolean deactivate_pending;
@@ -38,7 +42,7 @@ index 0032235..ce89368 100644
    /* The initialisation failed and the operation being reported is the open. */
    gboolean opening_failed;
  
-@@ -112,6 +114,7 @@ static void dev_close_done (FpcDisumSessionStatus status, const gchar *message,
+@@ -112,6 +118,7 @@ static void dev_close_done (FpcDisumSessionStatus status, const gchar *message,
  static void
  dev_start_close (FpiDeviceFpcDisum *self)
  {
@@ -46,7 +50,7 @@ index 0032235..ce89368 100644
    self->state = FPC_DISUM_STATE_CLOSING;
    self->close_pending = FALSE;
    self->deactivate_pending = FALSE;
-@@ -145,6 +148,16 @@ dev_close_done (FpcDisumSessionStatus status, const gchar *message, gpointer use
+@@ -145,6 +152,16 @@ dev_close_done (FpcDisumSessionStatus status, const gchar *message, gpointer use
  
  /* ------------------------------------------------------- capture handling */
  
@@ -63,7 +67,7 @@ index 0032235..ce89368 100644
  static void
  dev_capture_done (const FpcDisumCaptureResult *result, gpointer user_data)
  {
-@@ -190,20 +203,32 @@ dev_capture_done (const FpcDisumCaptureResult *result, gpointer user_data)
+@@ -190,20 +207,32 @@ dev_capture_done (const FpcDisumCaptureResult *result, gpointer user_data)
      }
  
    {
@@ -100,18 +104,23 @@ index 0032235..ce89368 100644
    }
  
    if (self->close_pending)
-@@ -325,6 +350,10 @@ dev_open (FpImageDevice *dev)
+@@ -325,6 +354,15 @@ dev_open (FpImageDevice *dev)
        return;
      }
  
-+  /* Require a larger change along the longer axis of the 64 × 176 image. */
++  /* Tune narrow 64 × 176 E340 sensor for faster, more reliable matching and coverage. */
 +  if (self->transport->e340)
-+    fpi_image_device_set_enroll_coverage_shift (dev, 6, 10);
++    {
++      fpi_device_set_nr_enroll_stages (FP_DEVICE (dev), FPC_DISUM_E340_ENROLL_STAGES);
++      fpi_image_device_set_score_threshold (dev, FPC_DISUM_E340_SCORE_THRESHOLD);
++      fpi_image_device_set_enroll_coverage_shift (dev,
++          FPC_DISUM_E340_COVERAGE_SHIFT_X, FPC_DISUM_E340_COVERAGE_SHIFT_Y);
++    }
 +
    self->session = fpc_disum_session_new (self->transport);
    fpc_disum_session_set_diagnostics (self->session, self->diagnostics);
    fpc_disum_session_set_touch_handler (self->session, dev_touch, self);
-@@ -393,6 +422,8 @@ dev_deactivate (FpImageDevice *dev)
+@@ -393,6 +431,8 @@ dev_deactivate (FpImageDevice *dev)
  {
    FpiDeviceFpcDisum *self = FPI_DEVICE_FPC_DISUM (dev);
  
@@ -120,7 +129,7 @@ index 0032235..ce89368 100644
    if (self->state == FPC_DISUM_STATE_CAPTURING)
      {
        /* A capture is running: stop it and complete from its callback. */
-@@ -427,9 +458,11 @@ dev_change_state (FpImageDevice *dev, FpiImageDeviceState state)
+@@ -427,9 +467,11 @@ dev_change_state (FpImageDevice *dev, FpiImageDeviceState state)
  static gint
  dev_usb_discover (GUsbDevice *usb_device)
  {
@@ -135,7 +144,7 @@ index 0032235..ce89368 100644
      return 0;
  
    return 100;
-@@ -440,6 +473,7 @@ static const FpIdEntry id_table[] = {
+@@ -440,6 +482,7 @@ static const FpIdEntry id_table[] = {
        .vid = FPC_DISUM_VID,
        .pid = FPC_DISUM_PID,
    },
@@ -143,7 +152,7 @@ index 0032235..ce89368 100644
    { .vid = 0, .pid = 0, .driver_data = 0 },
  };
  
-@@ -492,6 +526,7 @@ fpi_device_fpc_disum_finalize (GObject *object)
+@@ -492,6 +535,7 @@ fpi_device_fpc_disum_finalize (GObject *object)
    if (self->diagnostics != NULL)
      fpc_disum_diagnostics_set_observer (self->diagnostics, NULL, NULL);
  
@@ -151,7 +160,7 @@ index 0032235..ce89368 100644
    g_clear_pointer (&self->session, fpc_disum_session_free);
    g_clear_pointer (&self->transport, fpc_disum_usb_transport_free);
    g_clear_pointer (&self->diagnostics, fpc_disum_diagnostics_unref);
-@@ -545,10 +580,7 @@ fpi_device_fpc_disum_class_init (FpiDeviceFpcDisumClass *klass)
+@@ -545,10 +589,7 @@ fpi_device_fpc_disum_class_init (FpiDeviceFpcDisumClass *klass)
    dev_class->scan_type = FP_SCAN_TYPE_PRESS;
    dev_class->usb_discover = dev_usb_discover;
  
@@ -529,7 +538,7 @@ index 19510ab..fb2edc8 100644
     * so far, and TIMEOUT with zero bytes is not an error.
     */
 diff --git a/libfprint/drivers/fpc_disum/fpc_disum_usb.c b/libfprint/drivers/fpc_disum/fpc_disum_usb.c
-index f71913e..352056a 100644
+index f71913e..a169a12 100644
 --- a/libfprint/drivers/fpc_disum/fpc_disum_usb.c
 +++ b/libfprint/drivers/fpc_disum/fpc_disum_usb.c
 @@ -38,6 +38,7 @@
@@ -540,7 +549,15 @@ index f71913e..352056a 100644
  #define FPC_DISUM_USB_BULK_TIMEOUT_MS 200
  
  /* SPEC §1: a single interface, num 0, alt 0. */
-@@ -917,18 +918,18 @@ read_submit (FpcDisumUsbPrivate *priv, FpcDisumTransport *transport)
+@@ -51,6 +52,7 @@
+ 
+ /* SPEC §6 step 4: a fresh list is taken 0.2 s apart within the caller's deadline. */
+ #define FPC_DISUM_USB_REOPEN_RETRY_MS 200
++#define FPC_DISUM_E340_REOPEN_RETRY_MS 50
+ 
+ /* SPEC §6 step 4: a control GET_DESCRIPTOR of the device descriptor probes a
+  * candidate handle for liveness. */
+@@ -917,18 +919,18 @@ read_submit (FpcDisumUsbPrivate *priv, FpcDisumTransport *transport)
    op = op_new (transport, FPC_DISUM_USB_OP_BULK_READ);
    op->is_control = FALSE;
    op->direction_in = TRUE;
@@ -562,7 +579,18 @@ index f71913e..352056a 100644
        FPC_DISUM_USB_BULK_READ_SIZE, FPC_DISUM_USB_BULK_TIMEOUT_MS);
  
    op_submit (op);
-@@ -1576,7 +1577,8 @@ reopen_reap_schedule (FpcDisumUsbOp *op)
+@@ -1508,7 +1510,9 @@ reopen_schedule (FpcDisumUsbOp *op)
+       return;
+     }
+ 
+-  op->retry_source = g_timeout_source_new (FPC_DISUM_USB_REOPEN_RETRY_MS);
++  guint retry_ms = op->transport->e340 ? FPC_DISUM_E340_REOPEN_RETRY_MS
++                                       : FPC_DISUM_USB_REOPEN_RETRY_MS;
++  op->retry_source = g_timeout_source_new (retry_ms);
+   g_source_set_callback (op->retry_source, reopen_retry_cb, op, NULL);
+   g_source_attach (op->retry_source, priv->main_context);
+ }
+@@ -1576,7 +1580,8 @@ reopen_reap_schedule (FpcDisumUsbOp *op)
  {
    FpcDisumUsbPrivate *priv = op->priv;
    gint64 now = g_get_monotonic_time ();
@@ -572,7 +600,7 @@ index f71913e..352056a 100644
    guint wait_ms;
  
    if (op->deadline_us != 0 && op->deadline_us < reap_deadline)
-@@ -2231,6 +2233,7 @@ fpc_disum_usb_transport_new (FpDevice *device, FpcDisumDiagnostics *diagnostics,
+@@ -2231,6 +2236,7 @@ fpc_disum_usb_transport_new (FpDevice *device, FpcDisumDiagnostics *diagnostics,
    libusb_set_pollfd_notifiers (context, pollfd_added_cb, pollfd_removed_cb, priv);
  
    self = g_new0 (FpcDisumUsbTransport, 1);
@@ -609,7 +637,7 @@ index fe093a3..f9c36d2 100644
    G_OBJECT_CLASS (fp_image_device_parent_class)->constructed (obj);
  }
 diff --git a/libfprint/fp-image.c b/libfprint/fp-image.c
-index 3d3a172..f018d55 100644
+index 3d3a172..f92b47e 100644
 --- a/libfprint/fp-image.c
 +++ b/libfprint/fp-image.c
 @@ -65,6 +65,7 @@ fp_image_finalize (GObject *object)
@@ -628,6 +656,15 @@ index 3d3a172..f018d55 100644
        image->sigfm_info = g_steal_pointer (&data->sigfm_info);
      }
  
+@@ -329,7 +331,7 @@ fp_image_sigfm_extract_thread_func (GTask * task, void * src_obj,
+       return;
+     }
+ 
+-  if (sigfm_keypoints_count (data->sigfm_info) < 25)
++  if (sigfm_keypoints_count (data->sigfm_info) < 15)
+     {
+       g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "No enough keypoints found");
 diff --git a/libfprint/fpi-device.c b/libfprint/fpi-device.c
 index 94594de..0a9c4eb 100644
 --- a/libfprint/fpi-device.c
@@ -899,7 +936,7 @@ index 0343cbe..ecf328d 100644
  
    for (gsize i = 0; i < fpc_disum_corpus_n_event_vectors; i++)
      {
-diff --git a/tests/test-sigfm-enroll.cpp b/tests/test-sigfm-enroll.cpp
+diff --git a/new/tests/test-sigfm-enroll.cpp b/tests/test-sigfm-enroll.cpp
 new file mode 100644
 index 0000000..f625392
 --- /dev/null

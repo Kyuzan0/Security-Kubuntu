@@ -31,7 +31,11 @@
 #define FPC_DISUM_VID 0x10a5
 #define FPC_DISUM_PID 0x9201
 #define FPC_DISUM_BCD_DEVICE 0x0250
-#define FPC_DISUM_E340_ENROLL_RELEASE_MS 2100
+#define FPC_DISUM_E340_ENROLL_RELEASE_MS 1100
+#define FPC_DISUM_E340_ENROLL_STAGES 8
+#define FPC_DISUM_E340_SCORE_THRESHOLD 6
+#define FPC_DISUM_E340_COVERAGE_SHIFT_X 5
+#define FPC_DISUM_E340_COVERAGE_SHIFT_Y 8
 
 typedef enum
 {
@@ -350,9 +354,14 @@ dev_open (FpImageDevice *dev)
       return;
     }
 
-  /* Require a larger change along the longer axis of the 64 × 176 image. */
+  /* Tune narrow 64 × 176 E340 sensor for faster, more reliable matching and coverage. */
   if (self->transport->e340)
-    fpi_image_device_set_enroll_coverage_shift (dev, 6, 10);
+    {
+      fpi_device_set_nr_enroll_stages (FP_DEVICE (dev), FPC_DISUM_E340_ENROLL_STAGES);
+      fpi_image_device_set_score_threshold (dev, FPC_DISUM_E340_SCORE_THRESHOLD);
+      fpi_image_device_set_enroll_coverage_shift (dev,
+          FPC_DISUM_E340_COVERAGE_SHIFT_X, FPC_DISUM_E340_COVERAGE_SHIFT_Y);
+    }
 
   self->session = fpc_disum_session_new (self->transport);
   fpc_disum_session_set_diagnostics (self->session, self->diagnostics);
