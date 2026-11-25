@@ -1,0 +1,232 @@
+#!/usr/bin/python3 -I
+"""Scoped privileged helper for atomic PAM and biometric policy updates."""
+
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import resource
+import shutil
+import sys
+import syslog
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pam_generator as pg  # noqa: E402
+
+BACKUP_ROOT = Path("/var/backups/security-manager/pam")
+PAM_DIR = Path("/etc/pam.d")
+
+
+def emit(event: str, **payload):
+    print(json.dumps({"event": event, **payload}), flush=True)
+
+
+def atomic_write(path: Path, content: str, mode: int = 0o644):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, mode)
+        os.chown(tmp_name, 0, 0)
+        os.replace(tmp_name, path)
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def ensure_baseline_backup():
+    baseline = BACKUP_ROOT / "baseline"
+    if baseline.exists():
+        return
+    baseline.mkdir(parents=True, exist_ok=True)
+    for svc in pg.SERVICES:
+        content = pg.generate_pam(svc, fingerprint=False, face=False)
+        atomic_write(baseline / svc, content, 0o644)
+
+
+def snapshot_current(services: list[str]) -> Path:
+    ensure_baseline_backup()
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    snap = BACKUP_ROOT / ts
+    snap.mkdir(parents=True, exist_ok=True)
+    for svc in services:
+        src = PAM_DIR / svc
+        if src.is_file():
+            shutil.copy2(src, snap / svc)
+    return snap
+
+
+def preflight_check(fingerprint: bool, face: bool):
+    mods = pg.read_current_policies()["modules"]
+    if fingerprint and not mods["fprintd"]:
+        raise RuntimeError("pam_fprintd.so tidak ditemukan di sistem.")
+    if face and not mods["howdy"]:
+        raise RuntimeError(f"{pg.PAM_HOWDY_MODULE} tidak ditemukan di sistem.")
+    if (fingerprint or face) and not mods["route"]:
+        raise RuntimeError(f"{pg.PAM_BIOMETRIC_ROUTE} tidak ditemukan di sistem.")
+
+
+def sync_ui_state(service: str, fingerprint: bool, face: bool):
+    if service == "sddm":
+        path = pg.SDDM_THEME_CONF_USER
+        existing = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        merged = pg.merge_ini_file(
+            existing,
+            "General",
+            {
+                "TouchIdEnabled": "true" if fingerprint else "false",
+                "FaceIdEnabled": "true" if face else "false",
+            },
+        )
+        atomic_write(path, merged, 0o644)
+    elif service == "kde":
+        path = pg.KSCREENLOCKER_XDG_RC
+        existing = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        merged = pg.merge_ini_file(
+            existing,
+            "Greeter][LnF][General",
+            {
+                "touchIdEnabled": "true" if fingerprint else "false",
+                "faceIdEnabled": "true" if face else "false",
+            },
+        )
+        atomic_write(path, merged, 0o644)
+
+
+def cmd_set_policy(args: list[str]):
+    if len(args) != 3:
+        raise ValueError("Usage: set-policy <service> <fp:0|1> <face:0|1>")
+    service, fp_raw, face_raw = args
+    if service not in pg.SERVICES:
+        raise ValueError(f"Invalid service: {service}")
+    if fp_raw not in ("0", "1") or face_raw not in ("0", "1"):
+        raise ValueError("Fingerprint and face flags must be 0 or 1")
+
+    fp = fp_raw == "1"
+    face = face_raw == "1"
+
+    preflight_check(fp, face)
+    content = pg.generate_pam(service, fingerprint=fp, face=face)
+    errors = pg.validate_pam_stack(service, content)
+    if errors:
+        raise RuntimeError("PAM validation failed: " + "; ".join(errors))
+
+    snap = snapshot_current([service])
+    atomic_write(PAM_DIR / service, content, 0o644)
+    sync_ui_state(service, fp, face)
+    syslog.syslog(
+        syslog.LOG_NOTICE,
+        f"security-policy-helper: set-policy service={service} fp={int(fp)} face={int(face)} backup={snap.name}",
+    )
+    emit("done", service=service, fingerprint=fp, face=face, backup=snap.name)
+
+
+def cmd_set_howdy_flag(args: list[str]):
+    if len(args) != 2:
+        raise ValueError("Usage: set-howdy-flag <disabled|disabled-login> <0|1>")
+    flag, val_raw = args
+    if flag not in ("disabled", "disabled-login") or val_raw not in ("0", "1"):
+        raise ValueError("Invalid Howdy flag or value")
+    path = pg.HOWDY_CONFIG_PATH
+    if not path.is_file():
+        raise RuntimeError(f"{path} tidak ditemukan.")
+
+    val_str = "true" if val_raw == "1" else "false"
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    out = []
+    replaced = False
+    for line in lines:
+        stripped = line.split("#", 1)[0].split(";", 1)[0].strip()
+        if "=" in stripped and stripped.split("=", 1)[0].strip().lower() == flag:
+            out.append(f"{flag} = {val_str}")
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        out.append(f"{flag} = {val_str}")
+    atomic_write(path, "\n".join(out) + "\n", 0o644)
+    syslog.syslog(syslog.LOG_NOTICE, f"security-policy-helper: set-howdy-flag {flag}={val_str}")
+    emit("done", flag=flag, value=(val_raw == "1"))
+
+
+def cmd_restore(target_name: str):
+    snap = BACKUP_ROOT / target_name
+    if not snap.is_dir():
+        raise RuntimeError(f"Backup tidak ditemukan: {snap}")
+    restored = []
+    for svc in pg.SERVICES:
+        src = snap / svc
+        if src.is_file():
+            content = src.read_text(encoding="utf-8", errors="replace")
+            errors = pg.validate_pam_stack(svc, content)
+            if errors:
+                raise RuntimeError(f"Invalid backup {svc}: " + "; ".join(errors))
+            atomic_write(PAM_DIR / svc, content, 0o644)
+            pol = pg.parse_pam_policy(content)
+            sync_ui_state(svc, pol["fingerprint"], pol["face"])
+            restored.append(svc)
+    syslog.syslog(syslog.LOG_WARNING, f"security-policy-helper: restored {target_name} ({','.join(restored)})")
+    emit("done", restored=restored, backup=target_name)
+
+
+def main() -> int:
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.umask(0o022)
+    os.chdir("/")
+    syslog.openlog("security-policy-helper", syslog.LOG_PID, syslog.LOG_AUTHPRIV)
+
+    if os.geteuid() != 0:
+        emit("error", message="Helper harus dijalankan sebagai root.")
+        return 1
+
+    pkexec_uid = os.environ.get("PKEXEC_UID")
+    if pkexec_uid is not None:
+        try:
+            if int(pkexec_uid) < 1000:
+                emit("error", message="Akses ditolak untuk UID non-standar.")
+                return 1
+        except ValueError:
+            emit("error", message="PKEXEC_UID tidak valid.")
+            return 1
+
+    if len(sys.argv) < 2:
+        emit("error", message="Subperintah tidak diberikan.")
+        return 2
+
+    cmd = sys.argv[1]
+    args = sys.argv[2:]
+    try:
+        if cmd == "set-policy":
+            cmd_set_policy(args)
+        elif cmd == "set-howdy-flag":
+            cmd_set_howdy_flag(args)
+        elif cmd == "rollback":
+            if len(args) != 1:
+                raise ValueError("Usage: rollback <timestamp>")
+            cmd_restore(args[0])
+        elif cmd == "recover-baseline":
+            ensure_baseline_backup()
+            cmd_restore("baseline")
+        else:
+            raise ValueError(f"Subperintah tidak dikenal: {cmd}")
+        return 0
+    except Exception as exc:
+        syslog.syslog(syslog.LOG_ERR, f"security-policy-helper failed ({cmd}): {exc}")
+        emit("error", message=str(exc))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

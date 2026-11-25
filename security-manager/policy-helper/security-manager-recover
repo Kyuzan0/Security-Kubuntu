@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( EUID != 0 )); then
+    echo "Jalankan sebagai root dari TTY/sudo: sudo $0" >&2
+    exit 1
+fi
+
+helper="/usr/local/libexec/security-policy-helper"
+if [[ ! -x "$helper" ]]; then
+    echo "Helper tidak ditemukan di $helper" >&2
+    exit 1
+fi
+
+echo "Memulihkan PAM ke mode baseline password-only..."
+"$helper" recover-baseline
+echo "Pemulihan selesai. Password login/sudo/lockscreen aktif kembali."

@@ -1,54 +1,55 @@
 # Security-Kubuntu
 
-Suite autentikasi biometrik (sidik jari dan pengenalan wajah) untuk Kubuntu / KDE Plasma, mencakup driver kustom `libfprint` untuk sensor sidik jari **FPC Disum (`10a5:e340`)**, integrasi **Howdy**, konfigurasi PAM/SDDM/Lockscreen, pembuka kunci **KWallet** berbasis sidik jari & TPM, serta aplikasi pengelola GUI PyQt5.
+Suite autentikasi biometrik terpadu (**Security Manager**) untuk Kubuntu / KDE Plasma, mencakup driver kustom `libfprint` untuk sensor sidik jari **FPC Disum (`10a5:e340`)**, integrasi **Howdy** (Face ID), pengelolaan kebijakan PAM per layanan secara atomik, integrasi SDDM/Lockscreen/Splash bergaya macOS modern, serta pembuka kunci **KWallet** berbasis sidik jari & TPM2.
 
 ## Struktur Direktori
 
-- `fingerprint/` — Komponen autentikasi sidik jari (`10a5:e340`):
-  - `kode/` — Sumber `libfprint` (driver `fpc_disum`) dan `fprintd`
-  - `patch/` — Patch `libfprint-acer-e340.patch`
-  - `aplikasi/` — GUI **Fingerprint Manager** (`sidik_jari.py`) & utilitas `kwallet-fingerprint`
-  - `konfigurasi/` — Konfigurasi PAM (`kde.pam`, `sddm/sddm.pam`, `kwallet-fingerprint/`), tema SDDM/Lockscreen WhiteSur-dark, dan konfigurasi `fprintd`
-  - `alat/` — Skrip `build.sh`, `deploy-sistem.sh`, `cek-sinkronisasi.sh`, `uji.sh`, serta probe USB/match
-  - `analisis-rea/` & `driver-windows/` — Catatan rekayasa balik dan referensi driver Windows
-  - `build/` & `pengujian/` — Artefak kompilasi dan hasil uji lokal (diabaikan Git)
-- `face/` — Komponen pengenalan wajah (**Howdy**):
-  - `aplikasi/` — GUI **Face Manager** (`wajah.py`), `howdy-manager-helper`, kebijakan Polkit, dan entri `.desktop`
-  - `konfigurasi/` — Konfigurasi referensi `howdy-config.ini` (`/etc/howdy/config.ini`)
-  - `alat/` — Skrip `cek-sinkronisasi.sh` dan `deploy-sistem.sh`
-  - `pengujian/` — Catatan hasil uji lokal (diabaikan Git)
+- `security-manager/` — Aplikasi GUI terpadu **Security Manager** (PyQt5, unprivileged) & helper kebijakan PAM:
+  - `security_manager.py`, `app/`, `ui/`, `backends/` — Antarmuka Dashboard, Sidik Jari (`fprintd` D-Bus), Wajah (Howdy), Kebijakan PAM, dan KWallet TPM
+  - `policy-helper/` — `security-policy-helper` (Polkit `auth_admin`), `pam_generator.py` (generator PAM algoritmik + validator), dan `security-manager-recover`
+  - `polkit/`, `desktop/`, `icons/`, `tests/` — Kebijakan Polkit, templat `.desktop`, ikon SVG, dan unit test PAM
+- `system/` — Integrasi OS/KDE lintas-biometrik:
+  - `pam/` — Konfigurasi PAM referensi (`sddm`, `kde`, `sudo`, `sudo-i`, `polkit-1`, `kwallet-fingerprint`)
+  - `bin/pam-biometric-route` — Router token `__BIOMETRIC_FACE__` & fast-fail salah password
+  - `kde/` — QML SDDM, KDE Lockscreen (`config.xml`, `LockScreenUi.qml`, `MainBlock.qml`), dan Splash Screen (`Splash.qml`)
+  - `systemd/` — Drop-in `99-acer-e340.conf` untuk `fprintd.service`
+- `scripts/` — Skrip terpadu untuk seluruh sistem:
+  - `deploy.sh` — Deploy modular (`--all`, `--driver`, `--system`, `--app`, `--user`, `--dry-run`, `--rollback <ts>`) dengan backup otomatis
+  - `check-sync.sh` — Audit SHA-256, `ldd`, USB, kamera, dan guard `common-auth` (`--strict` exit != 0)
+- `fingerprint/` — Driver C `fpc_disum` (`kode/`, `patch/`, `alat/build.sh`, `alat/uji.sh`), utilitas `kwallet-fingerprint`, dan arsip rekayasa balik (`analisis-rea/`, `driver-windows/`)
+- `face/` — Helper Howdy (`aplikasi/howdy-manager-helper`, Polkit) dan referensi `konfigurasi/howdy-config.ini`
 
 ## Perangkat Target
 
 - **Sidik Jari**: `10a5:e340` (`FPC Sensor Controller`, driver `fpc_disum`)
-- **Kamera Wajah**: Acer FHD User Facing (`/dev/v4l/by-id/usb-SunplusIT_Inc_ACER_FHD_User_Facing_01.00.00-video-index0`) melalui Howdy (`pam_howdy.so`)
+- **Kamera Wajah**: Acer FHD User Facing melalui Howdy (`pam_howdy.so`)
 
 ## Build, Sinkronisasi & Deploy
 
-### 1. Build `libfprint` & Probe (`fingerprint/`)
+### 1. Build `libfprint` & Uji Unit
 ```bash
 ./fingerprint/alat/build.sh
 meson test -C fingerprint/build/libfprint
+python3 -m unittest discover -s security-manager/tests -v
 ```
 
 ### 2. Cek Sinkronisasi Repo vs Sistem
 ```bash
-./fingerprint/alat/cek-sinkronisasi.sh
-./face/alat/cek-sinkronisasi.sh
+./scripts/check-sync.sh
+./scripts/check-sync.sh --strict
 ```
 
-### 3. Deploy ke Sistem
+### 3. Deploy Terpadu ke Sistem & Migrasi Desktop User
 ```bash
-sudo ./fingerprint/alat/deploy-sistem.sh
-sudo ./face/alat/deploy-sistem.sh
+sudo ./scripts/deploy.sh --all
+./scripts/deploy.sh --user
 ```
 
-## Pengujian & Aplikasi Pengelola
+## Menjalankan Aplikasi & Pemulihan Darurat
 
-- **Daftar & uji probe sensor sidik jari**:
+- **Security Manager**: jalankan `security-manager` (atau dari menu KDE) maupun `python3 security-manager/security_manager.py`.
+- **Rollback snapshot deploy**: `sudo ./scripts/deploy.sh --rollback <timestamp|baseline>`
+- **Pemulihan darurat PAM (dari TTY2 `Ctrl+Alt+F2`)**:
   ```bash
-  ./fingerprint/alat/uji.sh daftar-jari
+  sudo /usr/local/sbin/security-manager-recover
   ```
-- **Aplikasi GUI**:
-  - Fingerprint Manager: `python3 fingerprint/aplikasi/sidik_jari.py`
-  - Face Manager: `python3 face/aplikasi/wajah.py`

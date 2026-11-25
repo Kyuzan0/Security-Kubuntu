@@ -1,0 +1,15 @@
+#%PAM-1.0
+
+# Set up user limits from /etc/security/limits.conf.
+session    required   pam_limits.so
+
+session    required   pam_env.so readenv=1 user_readenv=0
+session    required   pam_env.so readenv=1 envfile=/etc/default/locale user_readenv=0
+
+# Use fingerprint for standard desktop accounts before password authentication.
+auth [success=ignore default=1] pam_succeed_if.so quiet uid >= 1000
+auth sufficient pam_fprintd.so max-tries=3 timeout=10
+
+@include common-auth
+@include common-account
+@include common-session

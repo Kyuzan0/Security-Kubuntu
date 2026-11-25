@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Security Manager
+GenericName=Biometric & Authentication Manager
+Comment=Manage Touch ID, Face ID, PAM policies, and KWallet TPM unlock
+Exec=@EXEC@
+Icon=id.local.security-manager
+Terminal=false
+Categories=Settings;Security;System;Qt;KDE;
+StartupNotify=true
+StartupWMClass=id.local.security-manager
+Keywords=fingerprint;face;howdy;biometric;pam;sudo;kwallet;security;
