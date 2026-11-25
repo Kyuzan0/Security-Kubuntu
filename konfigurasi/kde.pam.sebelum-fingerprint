@@ -1,0 +1,16 @@
+#%PAM-1.0
+
+# PAM configuration for KDE screen locker (kscreenlocker)
+# Opsi 1: Verifikasi password jika pengguna mengetik kata sandi
+auth    sufficient                      pam_unix.so nullok try_first_pass
+
+# Opsi 2: Jika password kosong (pengguna klik tombol panah unlock / tekan Enter), pindai wajah
+auth    [success=done default=ignore]   /usr/lib/security/howdy/pam_howdy.so
+
+# Fallback jika autentikasi gagal
+auth    requisite                       pam_deny.so
+auth    required                        pam_permit.so
+
+@include common-account
+@include common-password
+@include common-session

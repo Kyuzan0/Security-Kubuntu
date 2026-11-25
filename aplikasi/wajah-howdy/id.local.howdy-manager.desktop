@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Face Manager
+Comment=Manage faces for unlocking your screen, signing in, and sudo
+Exec=/usr/bin/python3 "/home/sfg14/Documents/Projek/fingerprint-kubuntu/aplikasi/wajah-howdy/wajah.py"
+Icon=/home/sfg14/.local/share/icons/hicolor/256x256/apps/id.local.howdy-manager.png
+Terminal=false
+StartupNotify=true
+Categories=Settings;Security;
+Keywords=face;howdy;biometric;KDE;recognition;

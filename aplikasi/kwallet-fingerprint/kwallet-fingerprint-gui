@@ -1,0 +1,124 @@
+#!/usr/bin/python3 -I
+"""Desktop entry for unlocking the existing KDE wallet."""
+
+import ctypes
+import hashlib
+import resource
+import sys
+from pathlib import Path
+
+from PyQt5.QtCore import QProcess, Qt
+from PyQt5.QtWidgets import (
+    QApplication, QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QPushButton, QVBoxLayout,
+)
+
+HELPER = "/usr/local/libexec/kwallet-fingerprint"
+ERRORS = {
+    2: "Jalankan fitur ini dari sesi desktop akun sfg14.",
+    3: "Pilih Aktifkan untuk menyetel buka dompet dengan sidik jari.",
+    4: "Sidik jari tidak cocok atau waktu pemindaian habis. Silakan coba lagi.",
+    5: "TPM gagal membuka atau menyegel kunci. Anda bisa memakai kata sandi KWallet.",
+    6: "Kunci tidak membuka kdewallet. Periksa kata sandi dompet dan pilih Aktifkan lagi.",
+    7: "Operasi tidak selesai. Anda masih bisa membuka KWallet dengan kata sandi.",
+    9: "Ada permintaan KWallet lain yang sedang berlangsung.",
+    126: "Permintaan otorisasi dibatalkan.",
+    127: "Otorisasi gagal. Jalankan dari sesi desktop aktif akun sfg14.",
+}
+
+
+class Window(QDialog):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Buka KWallet dengan Sidik Jari")
+        self.setMinimumWidth(390)
+        self.status = QLabel("Tempelkan jari setelah memilih Buka dengan sidik jari.")
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setWordWrap(True)
+        self.status.setMinimumHeight(48)
+        self.unlock_button = QPushButton("Buka dengan sidik jari")
+        self.unlock_button.clicked.connect(self.unlock)
+        self.configure_button = QPushButton("Aktifkan")
+        self.configure_button.clicked.connect(self.configure)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.configure_button)
+        buttons.addStretch()
+        buttons.addWidget(self.unlock_button)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.status)
+        layout.addLayout(buttons)
+
+        self.operation = ""
+        self.process = QProcess(self)
+        self.process.finished.connect(self.finished)
+        self.process.errorOccurred.connect(self.process_error)
+
+    def unlock(self):
+        self.run_operation("unlock", "Tempelkan jari yang terdaftar pada sensor.")
+
+    def configure(self):
+        wallet_dir = Path.home() / ".local/share/kwalletd"
+        try:
+            with (wallet_dir / "kdewallet.kwl").open("rb") as current_wallet:
+                header = current_wallet.read(16)
+            with (wallet_dir / "kdewallet.salt").open("rb") as salt_file:
+                salt = salt_file.read(57)
+            if not header.startswith(b"KWALLET") or len(salt) != 56:
+                raise ValueError("Unsupported wallet format")
+        except (OSError, ValueError):
+            self.status.setText("Dompet standar kdewallet atau salt-nya tidak dapat dibaca.")
+            return
+
+        password, accepted = QInputDialog.getText(
+            self, "Aktifkan sidik jari", "Kata sandi dompet kdewallet",
+            QLineEdit.Password,
+        )
+        if not accepted or not password:
+            return
+        key = hashlib.pbkdf2_hmac("sha512", password.encode(), salt, 50000, 56)
+        del password
+        self.run_operation("configure", "Setujui otorisasi administrator untuk menyimpan kunci.", key)
+
+    def run_operation(self, operation, message, data=b""):
+        self.operation = operation
+        self.status.setText(message)
+        self.unlock_button.setEnabled(False)
+        self.configure_button.setEnabled(False)
+        self.process.start("/usr/bin/pkexec", ["--disable-internal-agent", HELPER, operation])
+        if data:
+            self.process.write(data)
+        self.process.closeWriteChannel()
+
+    def finished(self, code, exit_status):
+        if exit_status != QProcess.NormalExit:
+            code = 7
+        if code == 0:
+            self.status.setText("Sidik jari sudah diaktifkan. Kata sandi KWallet tetap berlaku."
+                                if self.operation == "configure" else "Dompet kdewallet terbuka.")
+        else:
+            self.status.setText(ERRORS.get(code, ERRORS[7]))
+        self.unlock_button.setEnabled(True)
+        self.configure_button.setEnabled(True)
+
+    def process_error(self, error):
+        if error == QProcess.FailedToStart:
+            self.finished(7, QProcess.NormalExit)
+
+    def reject(self):
+        if self.process.state() == QProcess.NotRunning:
+            super().reject()
+
+
+def main():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if ctypes.CDLL(None).prctl(4, 0, 0, 0, 0):  # PR_SET_DUMPABLE
+        return 1
+    app = QApplication(sys.argv)
+    app.setApplicationName("Buka KWallet dengan Sidik Jari")
+    window = Window()
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

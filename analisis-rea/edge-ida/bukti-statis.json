@@ -1,0 +1,72 @@
+{
+  "binary": {
+    "version": "157.0.4341.60",
+    "sha256": "798f13e6dae69642d6f5de06295e45b14a2c17ba3ba1ecd21181cd389c25b9b2",
+    "installed_path": "/opt/microsoft/msedge/msedge"
+  },
+  "rea": {
+    "dependencies_evidence_id": "ev_4f299664cda20f3145b35da6f260b761864010d58b219af92de539a51316459c",
+    "dependency_count": 32,
+    "import_count": 1433,
+    "direct_dependencies": [
+      "libdl.so.2",
+      "libpthread.so.0",
+      "libglib-2.0.so.0",
+      "libgobject-2.0.so.0",
+      "libnspr4.so",
+      "libnss3.so",
+      "libnssutil3.so",
+      "libsmime3.so",
+      "libgio-2.0.so.0",
+      "libatk-1.0.so.0",
+      "libatk-bridge-2.0.so.0",
+      "libdbus-1.so.3",
+      "libcups.so.2",
+      "libexpat.so.1",
+      "libxcb.so.1",
+      "libxkbcommon.so.0",
+      "libasound.so.2",
+      "libgbm.so.1",
+      "libX11.so.6",
+      "libXext.so.6",
+      "libcairo.so.2",
+      "libpango-1.0.so.0",
+      "libudev.so.1",
+      "libm.so.6",
+      "libXcomposite.so.1",
+      "libXdamage.so.1",
+      "libXfixes.so.3",
+      "libXrandr.so.2",
+      "libatspi.so.0",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-x86-64.so.2"
+    ],
+    "debug_link_evidence_id": "ev_803a7042b1e8d717cad321ab6e52ca13c77b1ba2634686c1fc5141e550909278",
+    "webui_evidence_id": "ev_370da0094d8af8c48d1e59453366bdd152b31b326b402bf587846a4310f3f8a3"
+  },
+  "ida": {
+    "version": "9.4",
+    "database": "msedge-157-rodata.elf.i64",
+    "read_sections": {
+      ".rodata": 34245048
+    },
+    "literal_counts": {
+      "profile.master_password_auth_criteria": 1,
+      "profile.master_password_auth_frequency": 1,
+      "PrimaryPasswordSetting": 1,
+      "BiometricAuthenticationBeforeFilling": 0,
+      "net.reactivated.Fprint": 0,
+      "libfprint": 0,
+      "libpam.so": 0,
+      "pam_start": 0,
+      "pam_authenticate": 0,
+      "DeviceAuthenticator": 0,
+      "CanAuthenticateWithBiometrics": 0,
+      "device_authenticator_linux": 0,
+      "org.freedesktop.portal.Secret": 1,
+      "org.kde.kwalletd": 6,
+      "password_manager.biometric_authentication_before_filling": 0
+    }
+  }
+}

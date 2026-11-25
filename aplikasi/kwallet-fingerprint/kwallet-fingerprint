@@ -1,0 +1,169 @@
+#!/usr/bin/python3 -I
+"""Root-side TPM storage and fingerprint authorization for KWallet."""
+
+import ctypes
+import fcntl
+import os
+import pwd
+import resource
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from time import monotonic, sleep
+
+import dbus
+
+ACCOUNT = "sfg14"
+STATE = Path("/var/lib/local-kwallet-fingerprint")
+CREDENTIAL = STATE / "kdewallet.cred"
+CREDENTIAL_NAME = "kwallet-fingerprint-sfg14"
+CREDS = "/usr/bin/systemd-creds"
+WALLET = "kdewallet"
+SERVICE = "org.kde.kwalletd5"
+INTERFACE = "org.kde.KWallet"
+OBJECT = "/modules/kwalletd5"
+KEY_LENGTH = 56
+
+
+def prevent_dumps():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    libc = ctypes.CDLL(None)
+    if libc.prctl(4, 0, 0, 0, 0):  # PR_SET_DUMPABLE
+        raise OSError("Could not protect process memory")
+
+
+def configure():
+    key = sys.stdin.buffer.read(KEY_LENGTH + 1)
+    if len(key) != KEY_LENGTH:
+        return 7
+
+    result = subprocess.run(
+        [CREDS, "encrypt", "--with-key=host+tpm2", "--tpm2-pcrs=4+7+9",
+         f"--name={CREDENTIAL_NAME}", "-", "-"],
+        input=key, capture_output=True, timeout=25,
+    )
+    if result.returncode or not result.stdout:
+        return 5
+
+    with tempfile.NamedTemporaryFile(dir=STATE, delete=False) as temporary:
+        pending = Path(temporary.name)
+        try:
+            temporary.write(result.stdout)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            os.replace(pending, CREDENTIAL)
+        finally:
+            pending.unlink(missing_ok=True)
+    return 0
+
+
+def open_wallet(bus, key):
+    proxy = bus.get_object(SERVICE, OBJECT, introspect=False)
+    wallet = dbus.Interface(proxy, INTERFACE)
+    if WALLET not in wallet.wallets(timeout=4):
+        return 6
+    if wallet.isOpen(WALLET, timeout=4, signature="s"):
+        return 0
+
+    message = dbus.lowlevel.MethodCallMessage(SERVICE, OBJECT, INTERFACE, "pamOpen")
+    message.append(WALLET, dbus.ByteArray(key), dbus.Int32(0), signature="sayi")
+    message.set_no_reply(True)
+    bus.send_message(message)
+    bus.flush()
+
+    deadline = monotonic() + 4
+    while monotonic() < deadline:
+        if wallet.isOpen(WALLET, timeout=2, signature="s"):
+            return 0
+        sleep(0.15)
+    return 6
+
+
+def open_as_account(account, key):
+    child = os.fork()
+    if child == 0:
+        result = 6
+        try:
+            os.setgroups([])
+            os.setgid(account.pw_gid)
+            os.setuid(account.pw_uid)
+            prevent_dumps()
+            bus = dbus.bus.BusConnection(f"unix:path=/run/user/{account.pw_uid}/bus")
+            result = open_wallet(bus, key)
+        except (dbus.DBusException, OSError):
+            pass
+        finally:
+            os._exit(result)
+
+    _, status = os.waitpid(child, 0)
+    return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 6
+
+
+def unlock(account):
+    if not CREDENTIAL.is_file():
+        return 3
+
+    check = subprocess.run(
+        ["/usr/bin/pamtester", "kwallet-fingerprint", ACCOUNT, "authenticate"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, timeout=25,
+    )
+    if check.returncode:
+        return 4
+
+    result = subprocess.run(
+        [CREDS, "decrypt", f"--name={CREDENTIAL_NAME}", str(CREDENTIAL), "-"],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=25,
+    )
+    if result.returncode or len(result.stdout) != KEY_LENGTH:
+        return 5
+    return open_as_account(account, result.stdout)
+
+
+def ensure_state_dir(state_dir=STATE, expected_uid=0):
+    if os.path.lexists(state_dir):
+        info = os.lstat(state_dir)
+        if not stat.S_ISDIR(info.st_mode):
+            return False
+    else:
+        state_dir.mkdir(mode=0o700, exist_ok=True)
+        info = os.lstat(state_dir)
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == expected_uid
+        and (info.st_mode & 0o077) == 0
+    )
+
+
+def main():
+    if os.geteuid() != 0 or len(sys.argv) != 2:
+        return 2
+    account = pwd.getpwnam(ACCOUNT)
+    if os.environ.get("PKEXEC_UID") != str(account.pw_uid):
+        return 2
+
+    prevent_dumps()
+    os.umask(0o077)
+    os.chdir("/")
+    if not ensure_state_dir():
+        return 7
+    command = sys.argv[1]
+    with (STATE / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 9
+        if command == "configure":
+            return configure()
+        if command == "unlock":
+            return unlock(account)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.TimeoutExpired):
+        sys.exit(7)

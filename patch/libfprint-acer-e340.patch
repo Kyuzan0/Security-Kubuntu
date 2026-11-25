@@ -1,0 +1,1151 @@
+diff --git a/data/autosuspend.hwdb b/data/autosuspend.hwdb
+index 9bdef15..b88d894 100644
+--- a/data/autosuspend.hwdb
++++ b/data/autosuspend.hwdb
+@@ -203,6 +203,7 @@ usb:v2808p6553*
+ 
+ # Supported by libfprint driver fpc_disum
+ usb:v10A5p9201*
++usb:v10A5pE340*
+  ID_AUTOSUSPEND=1
+  ID_PERSIST=0
+ 
+@@ -483,7 +484,6 @@ usb:v10A5p9800*
+ usb:v10A5pA120*
+ usb:v10A5pA900*
+ usb:v10A5pA921*
+-usb:v10A5pE340*
+ usb:v1188p9545*
+ usb:v138Ap0006*
+ usb:v138Ap0007*
+diff --git a/libfprint/drivers/fpc_disum/fpc_disum.c b/libfprint/drivers/fpc_disum/fpc_disum.c
+index 0032235..ce89368 100644
+--- a/libfprint/drivers/fpc_disum/fpc_disum.c
++++ b/libfprint/drivers/fpc_disum/fpc_disum.c
+@@ -31,6 +31,7 @@
+ #define FPC_DISUM_VID 0x10a5
+ #define FPC_DISUM_PID 0x9201
+ #define FPC_DISUM_BCD_DEVICE 0x0250
++#define FPC_DISUM_E340_ENROLL_RELEASE_MS 2100
+ 
+ typedef enum
+ {
+@@ -59,6 +60,7 @@ struct _FpiDeviceFpcDisum
+   gboolean close_pending;
+   /* The core asked to deactivate while a capture was running. */
+   gboolean deactivate_pending;
++  GSource *enroll_release_source;
+   /* The initialisation failed and the operation being reported is the open. */
+   gboolean opening_failed;
+ 
+@@ -112,6 +114,7 @@ static void dev_close_done (FpcDisumSessionStatus status, const gchar *message,
+ static void
+ dev_start_close (FpiDeviceFpcDisum *self)
+ {
++  g_clear_pointer (&self->enroll_release_source, g_source_destroy);
+   self->state = FPC_DISUM_STATE_CLOSING;
+   self->close_pending = FALSE;
+   self->deactivate_pending = FALSE;
+@@ -145,6 +148,16 @@ dev_close_done (FpcDisumSessionStatus status, const gchar *message, gpointer use
+ 
+ /* ------------------------------------------------------- capture handling */
+ 
++static void
++dev_enroll_release (FpDevice *device, gpointer user_data)
++{
++  FpiDeviceFpcDisum *self = FPI_DEVICE_FPC_DISUM (device);
++
++  (void)user_data;
++  self->enroll_release_source = NULL;
++  fpi_image_device_report_finger_status (FP_IMAGE_DEVICE (device), FALSE);
++}
++
+ static void
+ dev_capture_done (const FpcDisumCaptureResult *result, gpointer user_data)
+ {
+@@ -190,20 +203,32 @@ dev_capture_done (const FpcDisumCaptureResult *result, gpointer user_data)
+     }
+ 
+   {
+-    g_autoptr (FpImage) image = fp_image_new (FPC_DISUM_IMAGE_WIDTH, FPC_DISUM_IMAGE_HEIGHT);
++    guint width = self->transport->e340 ? FPC_DISUM_E340_IMAGE_WIDTH : FPC_DISUM_IMAGE_WIDTH;
++    guint height = self->transport->e340 ? FPC_DISUM_E340_IMAGE_HEIGHT : FPC_DISUM_IMAGE_HEIGHT;
++    g_autoptr (FpImage) image = fp_image_new (width, height);
+ 
+     self->state = FPC_DISUM_STATE_READY;
+ 
+-    if (image == NULL)
++    if (image == NULL || result->image_len != (gsize)width * height)
+       {
+         dev_complete_failure (
+-            self, FPC_DISUM_SESSION_ERROR_IO, "The captured image could not be allocated");
++            self, FPC_DISUM_SESSION_ERROR_IO, "The capture did not match the sensor image dimensions");
+         return;
+       }
+ 
+     memcpy (image->data, result->image, result->image_len);
+     fpi_image_device_image_captured (dev, g_steal_pointer (&image));
+-    fpi_image_device_report_finger_status (dev, FALSE);
++
++    /* Let the operator lift before enrollment automatically arms again. */
++    if (self->transport->e340
++        && fpi_device_get_current_action (FP_DEVICE (self)) == FPI_DEVICE_ACTION_ENROLL)
++      {
++        g_clear_pointer (&self->enroll_release_source, g_source_destroy);
++        self->enroll_release_source = fpi_device_add_timeout (FP_DEVICE (self),
++            FPC_DISUM_E340_ENROLL_RELEASE_MS, dev_enroll_release, NULL, NULL);
++      }
++    else
++      fpi_image_device_report_finger_status (dev, FALSE);
+   }
+ 
+   if (self->close_pending)
+@@ -325,6 +350,10 @@ dev_open (FpImageDevice *dev)
+       return;
+     }
+ 
++  /* Require a larger change along the longer axis of the 64 × 176 image. */
++  if (self->transport->e340)
++    fpi_image_device_set_enroll_coverage_shift (dev, 6, 10);
++
+   self->session = fpc_disum_session_new (self->transport);
+   fpc_disum_session_set_diagnostics (self->session, self->diagnostics);
+   fpc_disum_session_set_touch_handler (self->session, dev_touch, self);
+@@ -393,6 +422,8 @@ dev_deactivate (FpImageDevice *dev)
+ {
+   FpiDeviceFpcDisum *self = FPI_DEVICE_FPC_DISUM (dev);
+ 
++  g_clear_pointer (&self->enroll_release_source, g_source_destroy);
++
+   if (self->state == FPC_DISUM_STATE_CAPTURING)
+     {
+       /* A capture is running: stop it and complete from its callback. */
+@@ -427,9 +458,11 @@ dev_change_state (FpImageDevice *dev, FpiImageDeviceState state)
+ static gint
+ dev_usb_discover (GUsbDevice *usb_device)
+ {
+-  /* Only the reviewed firmware revision is our device (SPEC §1).  The video and
+-   * the other descriptors are already implied by the id table entry. */
+-  if (g_usb_device_get_release (usb_device) != FPC_DISUM_BCD_DEVICE)
++  /* Each USB ID is restricted to the firmware revision it was tested with. */
++  guint16 release = g_usb_device_get_pid (usb_device) == FPC_DISUM_E340_PID
++                      ? FPC_DISUM_E340_RELEASE : FPC_DISUM_BCD_DEVICE;
++
++  if (g_usb_device_get_release (usb_device) != release)
+     return 0;
+ 
+   return 100;
+@@ -440,6 +473,7 @@ static const FpIdEntry id_table[] = {
+       .vid = FPC_DISUM_VID,
+       .pid = FPC_DISUM_PID,
+   },
++  { .vid = FPC_DISUM_VID, .pid = FPC_DISUM_E340_PID },
+   { .vid = 0, .pid = 0, .driver_data = 0 },
+ };
+ 
+@@ -492,6 +526,7 @@ fpi_device_fpc_disum_finalize (GObject *object)
+   if (self->diagnostics != NULL)
+     fpc_disum_diagnostics_set_observer (self->diagnostics, NULL, NULL);
+ 
++  g_clear_pointer (&self->enroll_release_source, g_source_destroy);
+   g_clear_pointer (&self->session, fpc_disum_session_free);
+   g_clear_pointer (&self->transport, fpc_disum_usb_transport_free);
+   g_clear_pointer (&self->diagnostics, fpc_disum_diagnostics_unref);
+@@ -545,10 +580,7 @@ fpi_device_fpc_disum_class_init (FpiDeviceFpcDisumClass *klass)
+   dev_class->scan_type = FP_SCAN_TYPE_PRESS;
+   dev_class->usb_discover = dev_usb_discover;
+ 
+-  /* SPEC §5: the reviewed geometry; the physical orientation is a convention and
+-   * the plane is never rotated, transposed or flipped. */
+-  img_class->img_width = FPC_DISUM_IMAGE_WIDTH;
+-  img_class->img_height = FPC_DISUM_IMAGE_HEIGHT;
++
+   /* NBIS cannot score captures below ten minutiae; the reviewed images have
+    * one to five.  SIGFM uses SIFT keypoints and has no such floor. */
+   img_class->algorithm = FPI_DEVICE_ALGO_SIGFM;
+diff --git a/libfprint/drivers/fpc_disum/fpc_disum_proto.c b/libfprint/drivers/fpc_disum/fpc_disum_proto.c
+index b51f92d..35ffcfc 100644
+--- a/libfprint/drivers/fpc_disum/fpc_disum_proto.c
++++ b/libfprint/drivers/fpc_disum/fpc_disum_proto.c
+@@ -9,13 +9,15 @@
+ 
+ #include "fpc_disum_proto.h"
+ 
+-/* Frames are big-endian on the wire; do not use the host-endian conversion
+- * macros. */
++#include <string.h>
++
+ static guint32
+-read_be32 (const guint8 *data)
++read_frame_word (const guint8 *data, gboolean little_endian)
+ {
+-  return ((guint32)data[0] << 24) | ((guint32)data[1] << 16) | ((guint32)data[2] << 8)
+-         | ((guint32)data[3]);
++  guint32 value;
++
++  memcpy (&value, data, sizeof value);
++  return little_endian ? GUINT32_FROM_LE (value) : GUINT32_FROM_BE (value);
+ }
+ 
+ static const gchar *
+@@ -53,6 +55,7 @@ fpc_disum_parser_clear (FpcDisumParser *parser)
+   g_clear_pointer (&parser->buffer, g_byte_array_unref);
+   g_clear_pointer (&parser->error, g_free);
+   parser->stream = FPC_DISUM_STREAM_EVENT;
++  parser->e340 = FALSE;
+   parser->callback = NULL;
+   parser->user_data = NULL;
+ }
+@@ -89,7 +92,7 @@ fpc_disum_parser_feed (FpcDisumParser *parser, const guint8 *data, gsize len)
+       guint32 total_len;
+       FpcDisumFrame frame;
+ 
+-      total_len = read_be32 (parser->buffer->data + FPC_DISUM_FRAME_LENGTH_OFFSET);
++      total_len = read_frame_word (parser->buffer->data + FPC_DISUM_FRAME_LENGTH_OFFSET, parser->e340);
+ 
+       if (total_len < FPC_DISUM_FRAME_MIN_LEN || total_len > FPC_DISUM_FRAME_MAX_LEN)
+         {
+@@ -102,9 +105,10 @@ fpc_disum_parser_feed (FpcDisumParser *parser, const guint8 *data, gsize len)
+       if (parser->buffer->len < total_len)
+         break;
+ 
+-      frame.code = read_be32 (parser->buffer->data);
++      frame.code = read_frame_word (parser->buffer->data, parser->e340);
+       frame.total_len = total_len;
+-      frame.third_field = read_be32 (parser->buffer->data + 8);
++      frame.third_field = read_frame_word (parser->buffer->data + 8, parser->e340);
++      frame.e340 = parser->e340;
+       frame.payload_len = total_len - FPC_DISUM_FRAME_HEADER_LEN;
+       frame.payload = parser->buffer->data + FPC_DISUM_FRAME_HEADER_LEN;
+ 
+@@ -138,7 +142,12 @@ fpc_disum_frame_is_image (const FpcDisumFrame *frame)
+ {
+   g_return_val_if_fail (frame != NULL, FALSE);
+ 
+-  return frame->code == FPC_DISUM_IMAGE_CODE && frame->total_len == FPC_DISUM_IMAGE_TOTAL_LEN;
++  const gsize pixels = frame->e340 ? FPC_DISUM_E340_IMAGE_PIXELS : FPC_DISUM_IMAGE_PIXELS;
++
++  const guint offset = frame->e340 ? FPC_DISUM_E340_IMAGE_PIXEL_OFFSET
++                                   : FPC_DISUM_IMAGE_PIXEL_OFFSET;
++
++  return frame->code == FPC_DISUM_IMAGE_CODE && frame->total_len == offset + pixels;
+ }
+ 
+ gboolean
+@@ -150,15 +159,13 @@ fpc_disum_frame_get_image (const FpcDisumFrame *frame, FpcDisumImage *image)
+   if (!fpc_disum_frame_is_image (frame))
+     return FALSE;
+ 
+-  /* The 24 B prefix (message header plus inner header) must close exactly. */
+-  if ((gsize)FPC_DISUM_IMAGE_PIXEL_OFFSET + FPC_DISUM_IMAGE_PIXELS != (gsize)frame->total_len)
+-    return FALSE;
+-
+-  image->width = FPC_DISUM_IMAGE_WIDTH;
+-  image->height = FPC_DISUM_IMAGE_HEIGHT;
+-  image->stride = FPC_DISUM_IMAGE_STRIDE;
+-  image->pixel_len = FPC_DISUM_IMAGE_PIXELS;
+-  image->pixels = frame->payload + (FPC_DISUM_IMAGE_PIXEL_OFFSET - FPC_DISUM_FRAME_HEADER_LEN);
++  image->width = frame->e340 ? FPC_DISUM_E340_IMAGE_WIDTH : FPC_DISUM_IMAGE_WIDTH;
++  image->height = frame->e340 ? FPC_DISUM_E340_IMAGE_HEIGHT : FPC_DISUM_IMAGE_HEIGHT;
++  image->stride = image->width;
++  image->pixel_len = (gsize)image->width * image->height;
++  const guint offset = frame->e340 ? FPC_DISUM_E340_IMAGE_PIXEL_OFFSET
++                                   : FPC_DISUM_IMAGE_PIXEL_OFFSET;
++  image->pixels = frame->payload + (offset - FPC_DISUM_FRAME_HEADER_LEN);
+ 
+   return TRUE;
+ }
+diff --git a/libfprint/drivers/fpc_disum/fpc_disum_proto.h b/libfprint/drivers/fpc_disum/fpc_disum_proto.h
+index 3f0faed..49ac5e2 100644
+--- a/libfprint/drivers/fpc_disum/fpc_disum_proto.h
++++ b/libfprint/drivers/fpc_disum/fpc_disum_proto.h
+@@ -17,7 +17,7 @@ G_BEGIN_DECLS
+  * L2 outer event frames and L3 application messages share a 12 B header:
+  *
+  *   code (u32 BE) + length (u32 BE, including the header) + third field (u32
+- * BE)
++ * BE) on 9201. Acer E340 outer event headers are little-endian.
+  *
+  * The length is validated as soon as eight header bytes are available, before
+  * the full header is buffered, so a malformed length is reported immediately
+@@ -43,6 +43,11 @@ G_BEGIN_DECLS
+ #define FPC_DISUM_IMAGE_STRIDE 112
+ #define FPC_DISUM_IMAGE_PIXELS (FPC_DISUM_IMAGE_WIDTH * FPC_DISUM_IMAGE_HEIGHT)
+ #define FPC_DISUM_IMAGE_PIXEL_OFFSET 24
++/* Acer E340 has a 22-byte image header after the 12-byte message header. */
++#define FPC_DISUM_E340_IMAGE_PIXEL_OFFSET 34
++#define FPC_DISUM_E340_IMAGE_WIDTH 64
++#define FPC_DISUM_E340_IMAGE_HEIGHT 176
++#define FPC_DISUM_E340_IMAGE_PIXELS (FPC_DISUM_E340_IMAGE_WIDTH * FPC_DISUM_E340_IMAGE_HEIGHT)
+ 
+ typedef enum
+ {
+@@ -59,6 +64,7 @@ typedef struct
+   guint32 third_field;   /* preserved verbatim, never interpreted */
+   gsize payload_len;     /* total_len - FPC_DISUM_FRAME_HEADER_LEN */
+   const guint8 *payload; /* borrowed; only valid during the callback */
++  gboolean e340;
+ } FpcDisumFrame;
+ 
+ typedef void (*FpcDisumFrameFunc) (const FpcDisumFrame *frame, gpointer user_data);
+@@ -68,6 +74,7 @@ typedef struct
+   GByteArray *buffer;
+   gchar *error;
+   FpcDisumStream stream;
++  gboolean e340;
+   FpcDisumFrameFunc callback;
+   gpointer user_data;
+ } FpcDisumParser;
+diff --git a/libfprint/drivers/fpc_disum/fpc_disum_session.c b/libfprint/drivers/fpc_disum/fpc_disum_session.c
+index b859199..6d82e5c 100644
+--- a/libfprint/drivers/fpc_disum/fpc_disum_session.c
++++ b/libfprint/drivers/fpc_disum/fpc_disum_session.c
+@@ -167,7 +167,7 @@ struct _FpcDisumSession
+ 
+   /* First root cause; later failures are recorded but never replace it. */
+   FpcDisumSessionStatus failure;
+-  const gchar *failure_message;
++  gchar *failure_message;
+ 
+   FpcDisumSessionDoneFunc done;
+   gpointer done_data;
+@@ -359,7 +359,7 @@ record_failure (FpcDisumSession *self, FpcDisumSessionStatus status, const gchar
+     return;
+ 
+   self->failure = status;
+-  self->failure_message = message;
++  self->failure_message = g_strdup (message);
+ }
+ 
+ /* Record a frame the session did not act on (SPEC §16.1). */
+@@ -428,6 +428,8 @@ note_generation (FpcDisumSession *self)
+       fpc_disum_parser_clear (&self->application);
+       fpc_disum_parser_init (
+           &self->application, FPC_DISUM_STREAM_APPLICATION, on_application_frame, self);
++      self->events.e340 = self->transport->e340;
++      self->application.e340 = self->transport->e340;
+       g_clear_pointer (&self->tls, fpc_disum_tls_free);
+       fpc_disum_psk_clear (&self->psk);
+       self->discarded_length += discarded;
+@@ -1000,7 +1002,8 @@ on_control_in (FpcDisumTransport *transport, FpcDisumTransportStatus status, con
+             return;
+           }
+ 
+-        self->tls = fpc_disum_tls_new (&self->psk);
++        self->tls = self->transport->e340 ? fpc_disum_tls_new_client (&self->psk)
++                                         : fpc_disum_tls_new (&self->psk);
+         if (self->tls == NULL)
+           {
+             finish_operation (
+@@ -1317,6 +1320,7 @@ on_application_frame (const FpcDisumFrame *frame, gpointer user_data)
+   g_byte_array_set_size (self->application_message, 0);
+   g_byte_array_append (self->application_message, frame->payload, frame->payload_len);
+ 
++  copy.e340 = frame->e340;
+   copy.code = frame->code;
+   copy.total_len = frame->total_len;
+   copy.third_field = frame->third_field;
+@@ -1796,6 +1800,8 @@ fpc_disum_session_new (FpcDisumTransport *transport)
+   fpc_disum_parser_init (&self->events, FPC_DISUM_STREAM_EVENT, on_event_frame, self);
+   fpc_disum_parser_init (
+       &self->application, FPC_DISUM_STREAM_APPLICATION, on_application_frame, self);
++  self->events.e340 = transport->e340;
++  self->application.e340 = transport->e340;
+ 
+   return self;
+ }
+@@ -1814,6 +1820,7 @@ fpc_disum_session_free (FpcDisumSession *self)
+   fpc_disum_parser_clear (&self->application);
+   g_clear_pointer (&self->application_message, g_byte_array_unref);
+   g_clear_pointer (&self->diagnostics, fpc_disum_diagnostics_unref);
++  g_free (self->failure_message);
+   g_free (self);
+ }
+ 
+diff --git a/libfprint/drivers/fpc_disum/fpc_disum_tls.c b/libfprint/drivers/fpc_disum/fpc_disum_tls.c
+index 00f1dc7..572acc6 100644
+--- a/libfprint/drivers/fpc_disum/fpc_disum_tls.c
++++ b/libfprint/drivers/fpc_disum/fpc_disum_tls.c
+@@ -197,8 +197,7 @@ out:
+ }
+ 
+ /*
+- * TLS-PSK channel (SPEC §8).  The host is the TLS server; only TLS 1.2 with
+- * PSK-AES128-CBC-SHA256 is accepted and the identity is the reviewed one.
++ * TLS 1.2 PSK channel. The host is the server for 9201 and the client for E340.
+  */
+ struct _FpcDisumTls
+ {
+@@ -248,8 +247,23 @@ psk_server_callback (SSL *ssl, const char *identity, unsigned char *psk, unsigne
+   return FPC_DISUM_PSK_LEN;
+ }
+ 
+-FpcDisumTls *
+-fpc_disum_tls_new (const FpcDisumPsk *psk)
++static unsigned int
++psk_client_callback (SSL *ssl, const char *hint, char *identity, unsigned int max_identity_len,
++    unsigned char *psk, unsigned int max_psk_len)
++{
++  FpcDisumTls *self = SSL_get_app_data (ssl);
++
++  (void)hint;
++  if (max_identity_len < sizeof psk_identity || max_psk_len < FPC_DISUM_PSK_LEN)
++    return 0;
++
++  memcpy (identity, psk_identity, sizeof psk_identity);
++  memcpy (psk, self->psk, FPC_DISUM_PSK_LEN);
++  return FPC_DISUM_PSK_LEN;
++}
++
++static FpcDisumTls *
++tls_new (const FpcDisumPsk *psk, gboolean client)
+ {
+   FpcDisumTls *self;
+   SSL_CTX *ctx;
+@@ -259,13 +273,13 @@ fpc_disum_tls_new (const FpcDisumPsk *psk)
+   if (psk->psk_len != FPC_DISUM_PSK_LEN)
+     return NULL;
+ 
+-  ctx = SSL_CTX_new (TLS_server_method ());
++  ctx = SSL_CTX_new (client ? TLS_client_method () : TLS_server_method ());
+   if (ctx == NULL)
+     return NULL;
+ 
+   if (SSL_CTX_set_min_proto_version (ctx, TLS1_2_VERSION) != 1
+       || SSL_CTX_set_max_proto_version (ctx, TLS1_2_VERSION) != 1
+-      || SSL_CTX_set_cipher_list (ctx, "PSK-AES128-CBC-SHA256") != 1
++      || SSL_CTX_set_cipher_list (ctx, client ? "PSK-AES128-GCM-SHA256" : "PSK-AES128-CBC-SHA256") != 1
+       || SSL_CTX_set_session_id_context (
+              ctx, (const unsigned char *)session_context, sizeof (session_context) - 1)
+              != 1)
+@@ -279,8 +293,16 @@ fpc_disum_tls_new (const FpcDisumPsk *psk)
+    * that carries a non-empty session id (SPEC §8).  The handshake test asserts the
+    * id the synthetic client observes.
+    */
+-  SSL_CTX_set_session_cache_mode (ctx, SSL_SESS_CACHE_SERVER);
+-  SSL_CTX_set_psk_server_callback (ctx, psk_server_callback);
++  if (client)
++    {
++      SSL_CTX_set_options (ctx, SSL_OP_NO_TICKET);
++      SSL_CTX_set_psk_client_callback (ctx, psk_client_callback);
++    }
++  else
++    {
++      SSL_CTX_set_session_cache_mode (ctx, SSL_SESS_CACHE_SERVER);
++      SSL_CTX_set_psk_server_callback (ctx, psk_server_callback);
++    }
+ 
+   self = g_new0 (FpcDisumTls, 1);
+   memcpy (self->psk, psk->psk, FPC_DISUM_PSK_LEN);
+@@ -297,7 +319,10 @@ fpc_disum_tls_new (const FpcDisumPsk *psk)
+     }
+ 
+   BIO_set_mem_eof_return (self->rbio, -1);
+-  SSL_set_accept_state (self->ssl);
++  if (client)
++    SSL_set_connect_state (self->ssl);
++  else
++    SSL_set_accept_state (self->ssl);
+   SSL_set_app_data (self->ssl, self);
+   /* The SSL object owns both BIOs from here on; I/O goes through SSL_get_*bio(). */
+   SSL_set_bio (self->ssl, self->rbio, self->wbio);
+@@ -307,6 +332,18 @@ fpc_disum_tls_new (const FpcDisumPsk *psk)
+   return self;
+ }
+ 
++FpcDisumTls *
++fpc_disum_tls_new (const FpcDisumPsk *psk)
++{
++  return tls_new (psk, FALSE);
++}
++
++FpcDisumTls *
++fpc_disum_tls_new_client (const FpcDisumPsk *psk)
++{
++  return tls_new (psk, TRUE);
++}
++
+ void
+ fpc_disum_tls_free (FpcDisumTls *self)
+ {
+@@ -367,6 +404,7 @@ fpc_disum_tls_step (FpcDisumTls *self)
+ 
+   if (ret == 1)
+     {
++      g_debug ("FPC Disum negotiated %s", SSL_get_cipher (self->ssl));
+       self->established = TRUE;
+       self->status = FPC_DISUM_TLS_OK;
+       return self->status;
+diff --git a/libfprint/drivers/fpc_disum/fpc_disum_tls.h b/libfprint/drivers/fpc_disum/fpc_disum_tls.h
+index ea89fc4..37e62c7 100644
+--- a/libfprint/drivers/fpc_disum/fpc_disum_tls.h
++++ b/libfprint/drivers/fpc_disum/fpc_disum_tls.h
+@@ -73,9 +73,9 @@ void fpc_disum_psk_clear (FpcDisumPsk *psk);
+ /*
+  * TLS-PSK channel towards the sensor (SPEC §8).
+  *
+- * The host is the TLS server; the device is the client.  Only TLS 1.2 with
+- * PSK-AES128-CBC-SHA256 is used, the PSK identity must be the reviewed one, and
+- * the ServerHello carries a non-empty session id.  The channel is passive: it
++ * On 9201 the host is the TLS server and supplies a non-empty session ID.
++ * On E340 the host is the TLS client. Both use TLS 1.2 and the reviewed PSK
++ * identity. The channel is nonblocking: it
+  * never blocks and never times out on its own, so the caller decides the
+  * no-progress timeout and may simply free the channel to cancel.
+  *
+@@ -105,6 +105,8 @@ typedef struct _FpcDisumTls FpcDisumTls;
+ 
+ /* Start a server-side channel.  Requires a 32 B PSK; NULL otherwise. */
+ FpcDisumTls *fpc_disum_tls_new (const FpcDisumPsk *psk);
++/* Acer E340 acts as the TLS server. */
++FpcDisumTls *fpc_disum_tls_new_client (const FpcDisumPsk *psk);
+ void fpc_disum_tls_free (FpcDisumTls *tls);
+ 
+ /* Feed device bytes (EVT_TLS payload).  Refused once the channel has failed. */
+diff --git a/libfprint/drivers/fpc_disum/fpc_disum_transport.h b/libfprint/drivers/fpc_disum/fpc_disum_transport.h
+index 19510ab..fb2edc8 100644
+--- a/libfprint/drivers/fpc_disum/fpc_disum_transport.h
++++ b/libfprint/drivers/fpc_disum/fpc_disum_transport.h
+@@ -80,8 +80,12 @@ typedef void (*FpcDisumTransportDataFunc) (FpcDisumTransport *transport,
+  * valid until the callback returns.  Operations are asynchronous; the caller always
+  * receives its callback for an operation it started.
+  */
++#define FPC_DISUM_E340_PID 0xe340
++#define FPC_DISUM_E340_RELEASE 0x2327
++
+ struct _FpcDisumTransport
+ {
++  gboolean e340;
+   /*
+    * Vendor control OUT (bmRequestType 0x40, wIndex 0) carrying an optional data
+    * stage: 4 B for CMD_INIT/ARM and up to 64 B for CMD_TLS_DATA.  The session
+@@ -97,7 +101,7 @@ struct _FpcDisumTransport
+   void (*control_in) (FpcDisumTransport *transport, guint8 request, guint16 value, gsize requested,
+       FpcDisumTransportDataFunc done, gpointer user_data);
+   /*
+-   * One bulk IN read from EP 0x82.  A read may return any length up to the chunk;
++   * One read from the model-specific bulk IN endpoint.  A read may return any length up to the chunk;
+    * a timed-out read reports FPC_DISUM_TRANSPORT_TIMEOUT with the bytes received
+    * so far, and TIMEOUT with zero bytes is not an error.
+    */
+diff --git a/libfprint/drivers/fpc_disum/fpc_disum_usb.c b/libfprint/drivers/fpc_disum/fpc_disum_usb.c
+index f71913e..352056a 100644
+--- a/libfprint/drivers/fpc_disum/fpc_disum_usb.c
++++ b/libfprint/drivers/fpc_disum/fpc_disum_usb.c
+@@ -38,6 +38,7 @@
+ 
+ /* SPEC §1/§3.2: the only data endpoint is 0x82 IN BULK, maxPacketSize 64. */
+ #define FPC_DISUM_USB_BULK_IN_EP 0x82
++#define FPC_DISUM_E340_BULK_IN_EP 0x81
+ #define FPC_DISUM_USB_BULK_TIMEOUT_MS 200
+ 
+ /* SPEC §1: a single interface, num 0, alt 0. */
+@@ -917,18 +918,18 @@ read_submit (FpcDisumUsbPrivate *priv, FpcDisumTransport *transport)
+   op = op_new (transport, FPC_DISUM_USB_OP_BULK_READ);
+   op->is_control = FALSE;
+   op->direction_in = TRUE;
+-  op->request = FPC_DISUM_USB_BULK_IN_EP;
++  op->request = transport->e340 ? FPC_DISUM_E340_BULK_IN_EP : FPC_DISUM_USB_BULK_IN_EP;
+   op->requested_length = FPC_DISUM_USB_BULK_READ_SIZE;
+   op->buffer_len = FPC_DISUM_USB_BULK_READ_SIZE;
+   op->buffer = g_malloc (op->buffer_len);
+   op->transfer = libusb_alloc_transfer (0);
+   if (op->transfer != NULL)
+-    libusb_fill_bulk_transfer (op->transfer, priv->handle, FPC_DISUM_USB_BULK_IN_EP, op->buffer,
++    libusb_fill_bulk_transfer (op->transfer, priv->handle, op->request, op->buffer,
+         FPC_DISUM_USB_BULK_READ_SIZE, transfer_completed_cb, op, FPC_DISUM_USB_BULK_TIMEOUT_MS);
+ 
+   priv->read_op = op;
+ 
+-  fp_dbg ("bulk read EP 0x%02x (capacity %u B, timeout %u ms)", FPC_DISUM_USB_BULK_IN_EP,
++  fp_dbg ("bulk read EP 0x%02x (capacity %u B, timeout %u ms)", op->request,
+       FPC_DISUM_USB_BULK_READ_SIZE, FPC_DISUM_USB_BULK_TIMEOUT_MS);
+ 
+   op_submit (op);
+@@ -1576,7 +1577,8 @@ reopen_reap_schedule (FpcDisumUsbOp *op)
+ {
+   FpcDisumUsbPrivate *priv = op->priv;
+   gint64 now = g_get_monotonic_time ();
+-  gint64 reap_deadline = now + (gint64)FPC_DISUM_USB_READ_REAP_GRACE_MS * 1000;
++  guint grace_ms = op->transport->e340 ? 25 : FPC_DISUM_USB_READ_REAP_GRACE_MS;
++  gint64 reap_deadline = now + (gint64)grace_ms * 1000;
+   guint wait_ms;
+ 
+   if (op->deadline_us != 0 && op->deadline_us < reap_deadline)
+@@ -2231,6 +2233,7 @@ fpc_disum_usb_transport_new (FpDevice *device, FpcDisumDiagnostics *diagnostics,
+   libusb_set_pollfd_notifiers (context, pollfd_added_cb, pollfd_removed_cb, priv);
+ 
+   self = g_new0 (FpcDisumUsbTransport, 1);
++  self->parent.e340 = g_usb_device_get_pid (usb) == FPC_DISUM_E340_PID;
+   self->parent.control_out = fpc_disum_usb_control_out;
+   self->parent.control_in = fpc_disum_usb_control_in;
+   self->parent.bulk_read = fpc_disum_usb_bulk_read;
+diff --git a/libfprint/fp-image-device-private.h b/libfprint/fp-image-device-private.h
+index 584fa44..2adf139 100644
+--- a/libfprint/fp-image-device-private.h
++++ b/libfprint/fp-image-device-private.h
+@@ -37,7 +37,8 @@ typedef struct
+   FpImage            *capture_image;
+ 
+   gint                score_threshold;
+-  gint                enroll_coverage_shift;
++  gint                enroll_coverage_shift_x;
++  gint                enroll_coverage_shift_y;
+   FpiPrintType        algorithm;
+ } FpImageDevicePrivate;
+ 
+diff --git a/libfprint/fp-image-device.c b/libfprint/fp-image-device.c
+index fe093a3..f9c36d2 100644
+--- a/libfprint/fp-image-device.c
++++ b/libfprint/fp-image-device.c
+@@ -200,7 +200,8 @@ fp_image_device_constructed (GObject *obj)
+   priv->algorithm = FPI_PRINT_NBIS;
+   if (cls->algorithm > 0)
+     priv->algorithm = (FpiPrintType) cls->algorithm;
+-  priv->enroll_coverage_shift = cls->enroll_coverage_shift;
++  priv->enroll_coverage_shift_x = cls->enroll_coverage_shift;
++  priv->enroll_coverage_shift_y = cls->enroll_coverage_shift;
+ 
+   G_OBJECT_CLASS (fp_image_device_parent_class)->constructed (obj);
+ }
+diff --git a/libfprint/fp-image.c b/libfprint/fp-image.c
+index 3d3a172..f018d55 100644
+--- a/libfprint/fp-image.c
++++ b/libfprint/fp-image.c
+@@ -65,6 +65,7 @@ fp_image_finalize (GObject *object)
+   g_clear_pointer (&self->data, g_free);
+   g_clear_pointer (&self->binarized, g_free);
+   g_clear_pointer (&self->minutiae, g_ptr_array_unref);
++  g_clear_pointer (&self->sigfm_info, sigfm_free_info);
+ 
+   G_OBJECT_CLASS (fp_image_parent_class)->finalize (object);
+ }
+@@ -213,6 +214,7 @@ fp_image_sigfm_extract_cb (GObject * source_object, GAsyncResult * res,
+ 
+       g_clear_pointer (&image->data, g_free);
+       image->data = g_steal_pointer (&data->image);
++      g_clear_pointer (&image->sigfm_info, sigfm_free_info);
+       image->sigfm_info = g_steal_pointer (&data->sigfm_info);
+     }
+ 
+diff --git a/libfprint/fpi-device.c b/libfprint/fpi-device.c
+index 94594de..0a9c4eb 100644
+--- a/libfprint/fpi-device.c
++++ b/libfprint/fpi-device.c
+@@ -2666,7 +2666,7 @@ fpi_device_verify_report (FpDevice *device, FpiMatchResult result, FpPrint *prin
+           fpi_device_get_verify_data (device, &data->match);
+           g_object_ref (data->match);
+ 
+-          if (print && fpi_print_get_type (print) != FPI_PRINT_NBIS
++          if (print && fpi_print_get_type (print) == FPI_PRINT_RAW
+               && !fp_print_equal (print, data->match))
+             {
+               g_warning (
+@@ -2765,7 +2765,7 @@ fpi_device_identify_report (FpDevice *device, FpPrint *match, FpPrint *print, GE
+     }
+   else
+     {
+-      if (match && print && fpi_print_get_type (print) != FPI_PRINT_NBIS
++      if (match && print && fpi_print_get_type (print) == FPI_PRINT_RAW
+           && !g_ptr_array_find_with_equal_func (
+               data->gallery, print, (GEqualFunc)fp_print_equal, NULL))
+         {
+diff --git a/libfprint/fpi-image-device.c b/libfprint/fpi-image-device.c
+index fc89603..3a89b96 100644
+--- a/libfprint/fpi-image-device.c
++++ b/libfprint/fpi-image-device.c
+@@ -282,7 +282,8 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
+ 
+   if (!error && action == FPI_DEVICE_ACTION_ENROLL
+       && priv->algorithm == FPI_PRINT_SIGFM
+-      && priv->enroll_coverage_shift > 0)
++      && priv->enroll_coverage_shift_x > 0
++      && priv->enroll_coverage_shift_y > 0)
+     {
+       FpPrint *enroll_print = NULL;
+ 
+@@ -290,7 +291,8 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
+       if (enroll_print != NULL)
+         {
+           gint coverage = fpi_print_sigfm_coverage (
+-              enroll_print, image, priv->enroll_coverage_shift);
++              enroll_print, image, priv->enroll_coverage_shift_x,
++              priv->enroll_coverage_shift_y);
+ 
+           if (coverage == FPI_SIGFM_COVERAGE_DUPLICATE)
+             {
+@@ -303,7 +305,7 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
+             {
+               g_clear_error (&error);
+               error = fpi_device_retry_new_msg (
+-                  FP_DEVICE_RETRY_GENERAL,
++                  FP_DEVICE_RETRY_CENTER_FINGER,
+                   "No overlap with an enrolled area; move the finger less and retry");
+             }
+         }
+@@ -398,6 +400,18 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
+ /*********************************************************/
+ /* Private API */
+ 
++void
++fpi_image_device_set_enroll_coverage_shift (FpImageDevice *self,
++                                            gint           pixels_x,
++                                            gint           pixels_y)
++{
++  FpImageDevicePrivate *priv = fp_image_device_get_instance_private (self);
++
++  g_return_if_fail ((pixels_x > 0 && pixels_y > 0) || (pixels_x == 0 && pixels_y == 0));
++  priv->enroll_coverage_shift_x = pixels_x;
++  priv->enroll_coverage_shift_y = pixels_y;
++}
++
+ /**
+  * fpi_image_device_set_score_threshold:
+  * @self: a #FpImageDevice imaging fingerprint device
+diff --git a/libfprint/fpi-image-device.h b/libfprint/fpi-image-device.h
+index 5a29fad..833bf26 100644
+--- a/libfprint/fpi-image-device.h
++++ b/libfprint/fpi-image-device.h
+@@ -129,6 +129,10 @@ struct _FpImageDeviceClass
+ void fpi_image_device_set_score_threshold (FpImageDevice *self,
+                                            gint           score_threshold);
+ 
++void fpi_image_device_set_enroll_coverage_shift (FpImageDevice *self,
++                                                gint           pixels_x,
++                                                gint           pixels_y);
++
+ void fpi_image_device_session_error (FpImageDevice *self,
+                                      GError        *error);
+ 
+diff --git a/libfprint/fpi-print.c b/libfprint/fpi-print.c
+index b64a4c3..c878976 100644
+--- a/libfprint/fpi-print.c
++++ b/libfprint/fpi-print.c
+@@ -217,8 +217,14 @@ fpi_print_add_from_image (FpPrint *print,
+     }
+   else if (print->type == FPI_PRINT_SIGFM)
+     {
+-      SigfmImgInfo * info = image->sigfm_info;
+-      g_ptr_array_add (print->prints, info);
++      if (!image->sigfm_info)
++        {
++          g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                               "No SIGFM features found in image");
++          return FALSE;
++        }
++
++      g_ptr_array_add (print->prints, g_steal_pointer (&image->sigfm_info));
+     }
+ 
+   g_clear_object (&print->image);
+@@ -290,7 +296,8 @@ fpi_print_bz3_match (FpPrint *print_template,
+  * fpi_print_sigfm_coverage:
+  * @print: enrolled print collection
+  * @image: newly captured image with SIGFM info
+- * @min_shift: minimum translation in pixels that counts as new coverage
++ * @min_shift_x: minimum horizontal translation in pixels for new coverage
++ * @min_shift_y: minimum vertical translation in pixels for new coverage
+  *
+  * Classifies a new enrollment image against the accepted templates.  A
+  * duplicate asks the user to move further; an image with no overlap asks them
+@@ -298,7 +305,10 @@ fpi_print_bz3_match (FpPrint *print_template,
+  * spending stages on unrelated patches.
+  */
+ gint
+-fpi_print_sigfm_coverage (FpPrint *print, FpImage *image, gint min_shift)
++fpi_print_sigfm_coverage (FpPrint *print,
++                          FpImage *image,
++                          gint     min_shift_x,
++                          gint     min_shift_y)
+ {
+   SigfmImgInfo *frame;
+   gboolean any_overlap = FALSE;
+@@ -326,7 +336,7 @@ fpi_print_sigfm_coverage (FpPrint *print, FpImage *image, gint min_shift)
+       if (matches >= 5)
+         {
+           any_overlap = TRUE;
+-          if (ABS (dx) < min_shift && ABS (dy) < min_shift)
++          if (ABS (dx) < min_shift_x && ABS (dy) < min_shift_y)
+             return FPI_SIGFM_COVERAGE_DUPLICATE;
+         }
+     }
+diff --git a/libfprint/fpi-print.h b/libfprint/fpi-print.h
+index d41631b..7ea66f1 100644
+--- a/libfprint/fpi-print.h
++++ b/libfprint/fpi-print.h
+@@ -52,14 +52,19 @@ FpiMatchResult fpi_print_bz3_match (FpPrint *print_template,
+                                     gint     score_threshold,
+                                     GError **error);
+ 
+-FpiMatchResult fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
+-                                      gint score_threshold, GError * *error);
++FpiMatchResult fpi_print_sigfm_match (FpPrint *print_template,
++                                      FpPrint *print,
++                                      gint     score_threshold,
++                                      GError **error);
+ 
+ #define FPI_SIGFM_COVERAGE_OK 0
+ #define FPI_SIGFM_COVERAGE_DUPLICATE 1
+ #define FPI_SIGFM_COVERAGE_NO_OVERLAP 2
+ 
+-gint fpi_print_sigfm_coverage (FpPrint *print, FpImage *image, gint min_shift);
++gint fpi_print_sigfm_coverage (FpPrint *print,
++                              FpImage *image,
++                              gint     min_shift_x,
++                              gint     min_shift_y);
+ 
+ /* Helpers to encode metadata into user ID strings. */
+ gchar * fpi_print_generate_user_id (FpPrint * print);
+diff --git a/libfprint/fprint-list-udev-hwdb.c b/libfprint/fprint-list-udev-hwdb.c
+index b3ecbb6..d007245 100644
+--- a/libfprint/fprint-list-udev-hwdb.c
++++ b/libfprint/fprint-list-udev-hwdb.c
+@@ -123,6 +123,7 @@ static const FpIdEntry allowlist_id_table[] = {
+   { .vid = 0x0bda, .pid = 0x5812 },
+   { .vid = 0x10a5, .pid = 0x0007 },
+   { .vid = 0x10a5, .pid = 0x9200 },
++  { .vid = 0x10a5, .pid = 0x9201 },
+   { .vid = 0x10a5, .pid = 0x9800 },
+   { .vid = 0x10a5, .pid = 0xa120 },
+   { .vid = 0x10a5, .pid = 0xa900 },
+diff --git a/libfprint/sigfm/sigfm.cpp b/libfprint/sigfm/sigfm.cpp
+index 2d3a0ec..b83adaa 100644
+--- a/libfprint/sigfm/sigfm.cpp
++++ b/libfprint/sigfm/sigfm.cpp
+@@ -63,8 +63,7 @@ struct match {
+     }
+     bool operator<(const match& right) const
+     {
+-        return (this->p1.y < right.p1.y) ||
+-               ((this->p1.y < right.p1.y) && this->p1.x < right.p1.x);
++        return std::tie(p1.y, p1.x) < std::tie(right.p1.y, right.p1.x);
+     }
+ };
+ struct angle {
+diff --git a/tests/meson.build b/tests/meson.build
+index e3b5a75..3bd9a5e 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -430,6 +430,17 @@ test('fpc-disum-error',
+     env: envs,
+ )
+ 
++sigfm_enroll_test = executable('test-sigfm-enroll',
++    sources: ['test-sigfm-enroll.cpp'],
++    dependencies: [libfprint_private_dep, opencv],
++)
++
++test('sigfm-enroll',
++    sigfm_enroll_test,
++    suite: ['unit-tests'],
++    env: envs,
++)
++
+ fpc_disum_usb_test = executable('test-fpc-disum-usb',
+     sources: [
+         'test-fpc-disum-usb.c',
+diff --git a/tests/test-fpc-disum-protocol.c b/tests/test-fpc-disum-protocol.c
+index 0343cbe..ecf328d 100644
+--- a/tests/test-fpc-disum-protocol.c
++++ b/tests/test-fpc-disum-protocol.c
+@@ -429,6 +429,42 @@ test_frame_length_bounds (void)
+     }
+ }
+ 
++static void
++check_e340_image_frame (const FpcDisumFrame *frame, gpointer user_data)
++{
++  gboolean *received = user_data;
++  FpcDisumImage image;
++
++  g_assert_true (fpc_disum_frame_get_image (frame, &image));
++  g_assert_cmpuint (image.width, ==, FPC_DISUM_E340_IMAGE_WIDTH);
++  g_assert_cmpuint (image.height, ==, FPC_DISUM_E340_IMAGE_HEIGHT);
++  g_assert_cmpuint (image.pixel_len, ==, FPC_DISUM_E340_IMAGE_PIXELS);
++  g_assert_cmpuint (image.pixels[0], ==, 0x42);
++  *received = TRUE;
++}
++
++static void
++test_e340_image_frame (void)
++{
++  const guint32 length = FPC_DISUM_E340_IMAGE_PIXEL_OFFSET + FPC_DISUM_E340_IMAGE_PIXELS;
++  g_autofree guint8 *wire = g_malloc0 (length);
++  g_auto (FpcDisumParser) parser = { 0 };
++  gboolean received = FALSE;
++
++  wire[0] = FPC_DISUM_IMAGE_CODE;
++  wire[4] = length & 0xff;
++  wire[5] = (length >> 8) & 0xff;
++  wire[FPC_DISUM_E340_IMAGE_PIXEL_OFFSET] = 0x42;
++  fpc_disum_parser_init (&parser, FPC_DISUM_STREAM_APPLICATION, check_e340_image_frame, &received);
++  parser.e340 = TRUE;
++
++  g_assert_true (fpc_disum_parser_feed (&parser, wire, 32));
++  g_assert_false (received);
++  g_assert_true (fpc_disum_parser_feed (&parser, wire + 32, length - 32));
++  g_assert_true (received);
++  g_assert_cmpuint (fpc_disum_parser_pending (&parser), ==, 0);
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+@@ -443,6 +479,7 @@ main (int argc, char *argv[])
+       "/protocol/capture-accepts-only-image-frames", test_capture_accepts_only_image_frames);
+   g_test_add_func ("/protocol/image-plane-at-declared-offset", test_image_plane_at_declared_offset);
+   g_test_add_func ("/protocol/frame-length-bounds", test_frame_length_bounds);
++  g_test_add_func ("/protocol/e340-image-frame", test_e340_image_frame);
+ 
+   for (gsize i = 0; i < fpc_disum_corpus_n_event_vectors; i++)
+     {
+diff --git a/tests/test-sigfm-enroll.cpp b/tests/test-sigfm-enroll.cpp
+new file mode 100644
+index 0000000..f625392
+--- /dev/null
++++ b/tests/test-sigfm-enroll.cpp
+@@ -0,0 +1,76 @@
++/*
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include "sigfm/img-info.hpp"
++
++extern "C" {
++#include "fpi-print.h"
++#include "fpi-image.h"
++}
++
++static FpImage *
++make_frame (int dx, int dy, bool overlap = true)
++{
++  g_autoptr(FpImage) image = fp_image_new (64, 176);
++  auto *features = new SigfmImgInfo;
++
++  if (overlap)
++    features->descriptors = cv::Mat::eye (6, 6, CV_32F);
++  else
++    features->descriptors = cv::Mat::zeros (6, 6, CV_32F);
++  for (int i = 0; i < 6; ++i)
++    features->keypoints.emplace_back (16 + (i % 2) * 15 + dx,
++                                      38 + (i / 2) * 19 + dy, 3);
++
++  image->sigfm_info = features;
++  return g_steal_pointer (&image);
++}
++
++static void
++test_coverage (void)
++{
++  g_autoptr(FpPrint) enrolled = FP_PRINT (g_object_new (FP_TYPE_PRINT,
++                                                       "driver", "fpc_disum",
++                                                       "device-id", "0", NULL));
++  fpi_print_set_type (enrolled, FPI_PRINT_SIGFM);
++
++  g_autoptr(FpImage) center = make_frame (0, 0);
++  g_assert_cmpint (fpi_print_sigfm_coverage (enrolled, center, 6, 10),
++                   ==, FPI_SIGFM_COVERAGE_OK);
++  g_assert_true (fpi_print_add_from_image (enrolled, center, NULL));
++  g_assert_null (center->sigfm_info);
++
++  g_autoptr(FpImage) small_shift = make_frame (0, 8);
++  g_assert_cmpint (fpi_print_sigfm_coverage (enrolled, small_shift, 6, 6),
++                   ==, FPI_SIGFM_COVERAGE_OK);
++  g_assert_cmpint (fpi_print_sigfm_coverage (enrolled, small_shift, 6, 10),
++                   ==, FPI_SIGFM_COVERAGE_DUPLICATE);
++
++  g_autoptr(FpImage) horizontal = make_frame (6, 0);
++  g_assert_cmpint (fpi_print_sigfm_coverage (enrolled, horizontal, 6, 10),
++                   ==, FPI_SIGFM_COVERAGE_OK);
++
++  g_autoptr(FpImage) vertical = make_frame (0, -10);
++  g_assert_cmpint (fpi_print_sigfm_coverage (enrolled, vertical, 6, 10),
++                   ==, FPI_SIGFM_COVERAGE_OK);
++
++  g_autoptr(FpImage) unrelated = make_frame (0, 0, false);
++  g_assert_cmpint (fpi_print_sigfm_coverage (enrolled, unrelated, 6, 10),
++                   ==, FPI_SIGFM_COVERAGE_NO_OVERLAP);
++
++  g_autoptr(FpPrint) probe = FP_PRINT (g_object_new (FP_TYPE_PRINT,
++                                                    "driver", "fpc_disum",
++                                                    "device-id", "0", NULL));
++  fpi_print_set_type (probe, FPI_PRINT_SIGFM);
++  g_assert_true (fpi_print_add_from_image (probe, vertical, NULL));
++  g_assert_cmpint (fpi_print_sigfm_match (enrolled, probe, 10, NULL), ==, FPI_MATCH_SUCCESS);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/sigfm/enroll/coverage", test_coverage);
++  return g_test_run ();
++}
+diff --git a/tools/fpc_disum_enroll_probe.c b/tools/fpc_disum_enroll_probe.c
+index 776c204..72f1142 100644
+--- a/tools/fpc_disum_enroll_probe.c
++++ b/tools/fpc_disum_enroll_probe.c
+@@ -22,7 +22,7 @@
+ #define OPEN_GUARD_MS 60000
+ #define ACTION_GUARD_MS 180000
+ 
+-static guint enroll_delay_ms = 800;
++static const guint operator_delay_ms = 2500;
+ 
+ static void
+ print_error (const gchar *what, const GError *error)
+@@ -76,13 +76,13 @@ find_device (FpContext *context)
+ }
+ 
+ static void
+-cue_operator (void)
++cue_operator (const gchar *instruction)
+ {
+-  const gchar *notify_argv[] = { "notify-send", "-u", "critical", "-t", "0", "FPC Disum: ARM sent",
+-    "Press the sensor now and hold it", NULL };
++  const gchar *notify_argv[] = { "notify-send", "-u", "critical", "-t", "5000", "Uji sidik jari Acer",
++    instruction, NULL };
+   const gchar *bell_argv[] = { "canberra-gtk-play", "-i", "bell", NULL };
+ 
+-  fputs ("*** ARM sent: press the sensor now and hold it ***\n", stdout);
++  printf ("*** %s ***\n", instruction);
+   fflush (stdout);
+   g_spawn_async (NULL, (gchar **)notify_argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD,
+       NULL, NULL, NULL, NULL);
+@@ -94,9 +94,9 @@ static void
+ on_arm_complete (FpDevice *device, guint actual_length, gpointer user_data)
+ {
+   (void)device;
+-  (void)user_data;
++  const gchar *const *instruction = user_data;
+   if (actual_length == 4)
+-    cue_operator ();
++    cue_operator (*instruction);
+ }
+ 
+ static void
+@@ -112,9 +112,8 @@ enroll_progress (
+   fflush (stdout);
+ 
+   /* Probe-only operator pacing: the next ARM follows immediately otherwise. */
+-  if (error == NULL && completed_stages < fp_device_get_nr_enroll_stages (device)
+-      && enroll_delay_ms > 0)
+-    g_usleep ((gulong)enroll_delay_ms * 1000);
++  if (completed_stages < fp_device_get_nr_enroll_stages (device))
++    g_usleep ((gulong)operator_delay_ms * 1000);
+ }
+ 
+ static gboolean
+@@ -172,6 +171,9 @@ main (int argc, char **argv)
+   gboolean enroll_ok = FALSE;
+   gboolean verify_ok = FALSE;
+   gboolean any_match = FALSE;
++  gboolean negative_last = FALSE;
++  gboolean all_matched_expectations = TRUE;
++  const gchar *instruction = "Pendaftaran: tempelkan jari yang sama, lalu angkat.";
+   guint verify_attempts = 3;
+   guint action_guard;
+   guint arm_handler = 0;
+@@ -184,8 +186,13 @@ main (int argc, char **argv)
+           if (verify_attempts == 0)
+             verify_attempts = 1;
+         }
++      else if (g_strcmp0 (argv[i], "--negative-last") == 0)
++        negative_last = TRUE;
+     }
+ 
++  if (negative_last && verify_attempts < 2)
++    return 2;
++
+   context = fp_context_new ();
+   device = find_device (context);
+   if (device == NULL)
+@@ -194,7 +201,7 @@ main (int argc, char **argv)
+   describe_features (device);
+ 
+   if (g_signal_lookup ("arm-complete", G_OBJECT_TYPE (device)) != 0)
+-    arm_handler = g_signal_connect (device, "arm-complete", G_CALLBACK (on_arm_complete), NULL);
++    arm_handler = g_signal_connect (device, "arm-complete", G_CALLBACK (on_arm_complete), &instruction);
+   else
+     printf ("note: driver has no arm-complete signal; no live cue\n");
+ 
+@@ -222,7 +229,12 @@ main (int argc, char **argv)
+ 
+   for (guint attempt = 1; attempt <= verify_attempts; attempt++)
+     {
++      gboolean expect_match = !negative_last || attempt < verify_attempts;
++
+       match = FALSE;
++      instruction = expect_match
++          ? "Verifikasi: tempelkan jari yang didaftarkan, lalu angkat."
++          : "Uji penolakan: tempelkan jari BERBEDA, lalu angkat.";
+       action_guard = g_timeout_add (ACTION_GUARD_MS, cancel_cb, cancellable);
+       verify_ok
+           = fp_device_verify_sync (device, print, cancellable, NULL, NULL, &match, NULL, &error);
+@@ -236,10 +248,14 @@ main (int argc, char **argv)
+         }
+ 
+       printf (
+-          "verify attempt %u/%u: match=%s\n", attempt, verify_attempts, match ? "true" : "false");
++          "verify attempt %u/%u: match=%s expected=%s\n", attempt, verify_attempts,
++          match ? "true" : "false", expect_match ? "true" : "false");
++      all_matched_expectations &= match == expect_match;
+       fflush (stdout);
+       if (match)
+         any_match = TRUE;
++      if (attempt < verify_attempts)
++        g_usleep ((gulong)operator_delay_ms * 1000);
+     }
+ 
+   close_device (device);
+@@ -247,5 +263,5 @@ main (int argc, char **argv)
+   if (arm_handler != 0)
+     g_signal_handler_disconnect (device, arm_handler);
+ 
+-  return (enroll_ok && verify_ok && any_match) ? 0 : 1;
++  return (enroll_ok && verify_ok && (negative_last ? all_matched_expectations : any_match)) ? 0 : 1;
+ }
+diff --git a/tools/fpc_disum_hw_probe.c b/tools/fpc_disum_hw_probe.c
+index 038400a..d384d1b 100644
+--- a/tools/fpc_disum_hw_probe.c
++++ b/tools/fpc_disum_hw_probe.c
+@@ -134,7 +134,9 @@ print_write_error (const gchar *what, const GError *error)
+       stderr, "evidence: %s failed: %s\n", what, error != NULL ? error->message : "unknown error");
+ }
+ 
+-/* Only geometry, byte count and the structure flag: never pixels or a digest. */
++static gboolean image_structure_valid (const FpImage *image);
++
++/* Only image metadata and aggregate statistics. */
+ static void
+ describe_image (const FpImage *image)
+ {
+@@ -160,11 +162,7 @@ describe_image (const FpImage *image)
+ 
+   printf ("image: %dx%d bytes=%zu structure_valid=%s min=%u max=%u mean=%.1f var=%.1f\n",
+       fp_image_get_width ((FpImage *)image), fp_image_get_height ((FpImage *)image), len,
+-      (fp_image_get_width ((FpImage *)image) == FPC_DISUM_IMAGE_WIDTH
+-          && fp_image_get_height ((FpImage *)image) == FPC_DISUM_IMAGE_HEIGHT
+-          && len == FPC_DISUM_IMAGE_PIXELS)
+-          ? "true"
+-          : "false",
++      image_structure_valid (image) ? "true" : "false",
+       min, max, mean, variance);
+ }
+ 
+@@ -525,9 +523,12 @@ image_structure_valid (const FpImage *image)
+ 
+   fp_image_get_data ((FpImage *)image, &len);
+ 
+-  return fp_image_get_width ((FpImage *)image) == FPC_DISUM_IMAGE_WIDTH
+-         && fp_image_get_height ((FpImage *)image) == FPC_DISUM_IMAGE_HEIGHT
+-         && len == FPC_DISUM_IMAGE_PIXELS;
++  guint width = fp_image_get_width ((FpImage *)image);
++  guint height = fp_image_get_height ((FpImage *)image);
++
++  return len == (gsize)width * height
++         && ((width == FPC_DISUM_IMAGE_WIDTH && height == FPC_DISUM_IMAGE_HEIGHT)
++             || (width == FPC_DISUM_E340_IMAGE_WIDTH && height == FPC_DISUM_E340_IMAGE_HEIGHT));
+ }
+ 
+ /*

@@ -1,0 +1,45 @@
+Analisis autentikasi autofill Microsoft Edge 157 di Kubuntu
+
+Paket
+microsoft-edge-stable 157.0.4341.60-1, amd64, diunduh melalui APT
+dari https://packages.microsoft.com/repos/edge-stable.
+SHA-256 .deb cocok dengan indeks APT. Biner ELF dan resources.pak
+hasil ekstraksi identik dengan berkas terpasang. Build ID ELF
+c04f347b1c9b202b1f06865f26a5e1d7f84718ce.
+
+Temuan REA
+1. Tabel dinamis ELF memuat 32 dependensi dan 1.433 impor. Daftar lengkap
+   dependensi langsung tidak memuat libpam atau libfprint. Impor dlopen dan
+   dlsym teramati, sehingga tabel ini sendiri tidak menentukan apa yang
+   dapat dimuat atau dipanggil saat browser berjalan.
+2. Dari resources.pak, resource 70880 memetakan pilihan antarmuka ke
+   preferensi profile.master_password_auth_criteria dan frekuensi ke
+   profile.master_password_auth_frequency. Dalam paket ini nilai frekuensi
+   0 berarti selalu meminta dan nilai 1 berarti sekali per sesi.
+3. REA menelusuri changeMasterPasswordAuthCriteria pada resource 70822
+   sampai pemanggilan mojomHandler. Resource 70915 menunjukkan batas API
+   SettingsAutofillUIHandler di Mojo. Penerima C++ belum dipetakan.
+   Biner stripped menunjuk ke msedge.debug, yang tidak disertakan di paket.
+4. Bukti REA tersimpan di bukti-rea-edge.json. Rekaman utama:
+   ELF dependensi ev_e99abf18ae0eca741ceba1c1886f492e7b53434555982b7befcd0a21999d6ff4
+   WebUI ev_8588dc9fc3f16cd6fc36552625d843c67f38bc87fdf398fa789ffe618ddb06b1
+   Jejak Mojo ev_d41bb2694211fa184dca7d13eed79573c79d1b49b316951601d38fd74e876d69
+
+Uji runtime
+Peluncuran dari folder ekstraksi ditolak oleh sandbox SUID Edge karena
+helper di folder proyek dimiliki pengguna. Uji diteruskan dengan biner
+dan resources.pak terpasang yang identik, dengan sandbox aktif, profil
+headless terisolasi, dan kredensial sintetis pada formulir loopback.
+Profil uji menyimpan kriteria autentikasi perangkat (1) dan frekuensi
+selalu meminta (0). Setelah memilih saran autofill, kolom nama pengguna
+dan kata sandi terisi. Pemantauan system D-Bus tidak menangkap Claim atau
+VerifyStart dari fprintd selama pengujian. Lihat replay/hasil-terpasang.log
+dan replay/fprintd-terpasang.log. Bukti tersebut berlaku untuk jalur
+autofill dan build yang diuji.
+
+Kesimpulan
+Opsi verifikasi tersedia di antarmuka dan preferensinya tersimpan.
+Jalur autofill yang diuji mengisi kata sandi tanpa meminta pemindaian
+sidik jari melalui fprintd. Microsoft mencantumkan Windows dan macOS
+untuk kebijakan autentikasi perangkat yang setara:
+https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/primarypasswordsetting

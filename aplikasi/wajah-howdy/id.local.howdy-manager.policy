@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <action id="id.local.howdy-manager.list">
+    <description>View enrolled face models</description>
+    <message>View enrolled face models</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/howdy-manager-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">list</annotate>
+  </action>
+  <action id="id.local.howdy-manager.test">
+    <description>Test face recognition</description>
+    <message>Test face recognition</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/howdy-manager-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">test</annotate>
+  </action>
+  <action id="id.local.howdy-manager.add">
+    <description>Enroll a face for Howdy authentication</description>
+    <message>Enroll a face for Howdy authentication</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/howdy-manager-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">add</annotate>
+  </action>
+  <action id="id.local.howdy-manager.rename">
+    <description>Rename a Howdy face model</description>
+    <message>Rename a Howdy face model</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/howdy-manager-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">rename</annotate>
+  </action>
+  <action id="id.local.howdy-manager.delete">
+    <description>Remove a Howdy face model</description>
+    <message>Remove a Howdy face model</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/howdy-manager-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">delete</annotate>
+  </action>
+</policyconfig>

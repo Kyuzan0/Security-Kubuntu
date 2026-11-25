@@ -1,0 +1,78 @@
+{
+  "pak_sha256": "c862c206191aee41ed52c7163a7afad2dedfbea87a0ebc47c507d24ff2b8da4e",
+  "entries": 7305,
+  "alias_count": 688,
+  "matches": [
+    {
+      "id": 52449,
+      "offset": 14299022,
+      "packed_bytes": 109077,
+      "decoded_bytes": 433248,
+      "sha256": "e6b2afd5ac71dc8e665656577e861218f15fc8b804f7d708853a6548a6a98557",
+      "matches": [
+        "master_password_auth_criteria",
+        "masterPasswordAuthCriteria"
+      ],
+      "file": "resource-52449.js"
+    },
+    {
+      "id": 52456,
+      "offset": 14417515,
+      "packed_bytes": 41948,
+      "decoded_bytes": 149309,
+      "sha256": "459c365d5b97a29b8316b3f3ef1b1b326ec0f3969f06d25439ed6ec008ba28b4",
+      "matches": [
+        "master_password_auth_criteria",
+        "masterPasswordAuthCriteria"
+      ],
+      "file": "resource-52456.js"
+    },
+    {
+      "id": 71085,
+      "offset": 27283891,
+      "packed_bytes": 10268,
+      "decoded_bytes": 36512,
+      "sha256": "c70012cfd09ff6e3afb492c1b1c7748b342cd14c4f58485cecdc9c8d27c35cb4",
+      "matches": [
+        "masterPasswordAuthCriteria"
+      ],
+      "file": "resource-71085.js"
+    },
+    {
+      "id": 71111,
+      "offset": 27429054,
+      "packed_bytes": 17338,
+      "decoded_bytes": 76019,
+      "sha256": "3ed7b1de8b5e59061b984d193bf29fc50ffd50acf116ef4450b99b44f30111e4",
+      "matches": [
+        "master_password_auth_criteria",
+        "masterPasswordAuthCriteria"
+      ],
+      "file": "resource-71111.js"
+    },
+    {
+      "id": 71130,
+      "offset": 27479994,
+      "packed_bytes": 57586,
+      "decoded_bytes": 228321,
+      "sha256": "a629525bc3660f5a27942fcf7e961360cf4b0e74a4a4379c422ca724a0f3cf9c",
+      "matches": [
+        "master_password_auth_criteria",
+        "masterPasswordAuthCriteria",
+        "changeAuthCriteria"
+      ],
+      "file": "resource-71130.js"
+    },
+    {
+      "id": 71165,
+      "offset": 27666158,
+      "packed_bytes": 11558,
+      "decoded_bytes": 85788,
+      "sha256": "fecab8b0be624af99195e9dba0568751a0af9165fed223dc6cd2c62ec28fcdf7",
+      "matches": [
+        "masterPasswordAuthCriteria"
+      ],
+      "file": "resource-71165.js"
+    }
+  ]
+}

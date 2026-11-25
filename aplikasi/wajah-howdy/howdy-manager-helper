@@ -1,0 +1,317 @@
+#!/usr/bin/python3 -I
+"""Expose the calling desktop user's Howdy models through a narrow JSON protocol."""
+
+import configparser
+import fcntl
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import resource
+import select
+import signal
+import stat
+import sys
+import tempfile
+from time import monotonic, time
+
+HOWDY_CONFIG = Path("/etc/howdy/config.ini")
+
+
+class HelpError(Exception):
+    pass
+
+
+def emit(event, **fields):
+    print(json.dumps({"event": event, **fields}), flush=True)
+
+
+def validate_label(raw):
+    name = raw.strip()
+    if not 1 <= len(name) <= 40 or not name.isprintable() or "," in name:
+        raise HelpError("Enter a face name between 1 and 40 characters without commas.")
+    return name
+
+
+def read_howdy_info():
+    config = configparser.ConfigParser()
+    config.read(HOWDY_CONFIG)
+    device_path = config.get("video", "device_path", fallback="").strip()
+    camera_available = bool(device_path and os.path.exists(device_path))
+    camera_name = "Camera not found"
+    if camera_available:
+        camera_name = Path(device_path).name or "Howdy Camera"
+        try:
+            dev_node = Path(device_path).resolve().name
+            sysfs_name = Path("/sys/class/video4linux") / dev_node / "name"
+            if sysfs_name.is_file():
+                text = sysfs_name.read_text(encoding="utf-8", errors="ignore").strip()
+                if text:
+                    camera_name = text
+        except OSError:
+            pass
+    fw = config.getint("video", "frame_width", fallback=-1)
+    fh = config.getint("video", "frame_height", fallback=-1)
+    resolution = f"{fw} × {fh}" if fw > 0 and fh > 0 else "Automatic"
+    return {
+        "device_path": device_path,
+        "camera_available": camera_available,
+        "camera_name": camera_name,
+        "frame_width": fw,
+        "frame_height": fh,
+        "resolution": resolution,
+        "fps": config.getint("video", "device_fps", fallback=0),
+        "mjpeg": config.getboolean("video", "force_mjpeg", fallback=False),
+        "certainty": config.getfloat("video", "certainty", fallback=3.5),
+        "disabled": config.getboolean("core", "disabled", fallback=False),
+        "disabled_login": config.getboolean("core", "disabled-login", fallback=False),
+    }
+
+
+def read_models(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return [], ""
+    with os.fdopen(fd, encoding="utf-8") as source:
+        metadata = os.fstat(source.fileno())
+        if metadata.st_uid != 0 or not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o022:
+            raise HelpError("Howdy model storage has unexpected permissions.")
+        if metadata.st_size > 8 * 1024 * 1024:
+            raise HelpError("Howdy model storage is too large.")
+        records = json.load(source)
+    if not isinstance(records, list) or any(
+        not isinstance(row, dict) or type(row.get("id")) is not int
+        or not isinstance(row.get("label"), str) or type(row.get("time")) is not int
+        or not isinstance(row.get("data"), list)
+        for row in records
+    ):
+        raise HelpError("Invalid Howdy face model format.")
+    if len({row["id"] for row in records}) != len(records):
+        raise HelpError("Duplicate Howdy model ID found.")
+    return records, f"{metadata.st_ino}:{metadata.st_mtime_ns}:{metadata.st_size}"
+
+
+def save_models(path, records, expected):
+    fd, temporary = tempfile.mkstemp(prefix=".howdy-manager-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            os.fchmod(output.fileno(), stat.S_IMODE(path.stat().st_mode) if expected else 0o644)
+            json.dump(records, output, allow_nan=False)
+            output.flush()
+            os.fsync(output.fileno())
+        if read_models(path)[1] != expected:
+            raise HelpError("Face data changed during the operation. Refresh the list and try again.")
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def not_cancelled():
+    if select.select([sys.stdin], [], [], 0)[0]:
+        raise HelpError("Scan cancelled.")
+
+
+def capture(records, enrolling, target_id=None):
+    last_phase = None
+
+    def set_phase(phase):
+        nonlocal last_phase
+        if phase != last_phase:
+            last_phase = phase
+            emit("progress", phase=phase)
+
+    set_phase("prepare")
+    sys.path.insert(0, "/usr/lib/howdy")
+    import dlib
+    import cv2
+    import numpy as np
+    import paths_factory
+    from face_candidates import find_face_candidates
+    from recorders.video_capture import VideoCapture
+
+    config = configparser.ConfigParser()
+    config.read(paths_factory.config_file_path())
+    cnn = config.getboolean("core", "use_cnn", fallback=False)
+    detector = (dlib.cnn_face_detection_model_v1(paths_factory.mmod_human_face_detector_path())
+                if cnn else dlib.get_frontal_face_detector())
+    landmarks = dlib.shape_predictor(paths_factory.shape_predictor_5_face_landmarks_path())
+    encoder = dlib.face_recognition_model_v1(paths_factory.dlib_face_recognition_resnet_model_v1_path())
+    height = config.getint("video", "max_height", fallback=400)
+    darkness = config.getfloat("video", "dark_threshold", fallback=60)
+    threshold = config.getfloat("video", "certainty", fallback=3.5) / 10
+    timeout = config.getint("video", "timeout", fallback=5)
+    rotate = config.getint("video", "rotate", fallback=0)
+    contrast = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+
+    active_records = []
+    gallery = []
+    if not enrolling:
+        active_records = [row for row in records if row["id"] == target_id] if target_id is not None else records
+        gallery = [(row, np.asarray(vector)) for row in active_records for vector in row["data"]]
+
+    not_cancelled()
+    camera = VideoCapture(config)
+    dim = False
+    seen = False
+    best_distance = None
+    try:
+        set_phase("scan")
+        end = monotonic() + max(3, min(timeout + 2 if enrolling else timeout, 15))
+        index = 0
+        while monotonic() < end:
+            not_cancelled()
+            frame, gray = camera.read_frame()
+            gray = contrast.apply(gray)
+            if np.mean(gray < 32) * 100 > darkness:
+                dim = True
+                if not seen:
+                    set_phase("dark")
+                continue
+            size = frame.shape[1 if rotate == 2 else 0]
+            ratio = height / size
+            if ratio != 1:
+                frame = cv2.resize(frame, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
+                gray = cv2.resize(gray, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
+            index += 1
+            if rotate == 2 or (rotate == 1 and index % 3):
+                direction = cv2.ROTATE_90_CLOCKWISE if index % (2 if rotate == 2 else 3) == 1 else cv2.ROTATE_90_COUNTERCLOCKWISE
+                frame = cv2.rotate(frame, direction)
+                gray = cv2.rotate(gray, direction)
+            faces = detector(gray, 1) if enrolling else find_face_candidates(detector, gray, cnn)
+            if len(faces) > 1:
+                raise HelpError("More than one face detected. Make sure only you are in view.")
+            if not len(faces):
+                continue
+            seen = True
+            set_phase("detected")
+            face = faces[0].rect if cnn else faces[0]
+            points = landmarks(frame, face)
+            vector = np.asarray(encoder.compute_face_descriptor(frame, points, 1))
+            if enrolling:
+                return vector.tolist()
+            distance, model = min(
+                ((float(np.linalg.norm(vector - known)), row) for row, known in gallery),
+                key=lambda candidate: candidate[0],
+            )
+            if best_distance is None or distance < best_distance:
+                best_distance = distance
+            if 0 < distance < threshold:
+                return model, distance, threshold
+    finally:
+        camera.release()
+    if seen:
+        if target_id is not None and active_records:
+            target_label = active_records[0]["label"]
+            raise HelpError(
+                f'Face detected, but it did not match "{target_label}" '
+                f"(distance {best_distance:.2f}, limit {threshold:.2f})."
+            )
+        raise HelpError(
+            f"Face detected, but it did not match any enrolled face "
+            f"(distance {best_distance:.2f}, limit {threshold:.2f})."
+        )
+    if dim:
+        raise HelpError("Lighting is too dim. Try adding more light in front of your face.")
+    raise HelpError("No face detected. Face the camera directly and try again.")
+
+
+def operate(command, args, path):
+    records, revision = read_models(path)
+    if command == "list" and not args:
+        emit("models", revision=revision, entries=[
+            {key: row[key] for key in ("id", "label", "time")} for row in records
+        ], info=read_howdy_info())
+        return
+    if command == "rename" and len(args) == 3 and args[0].isdigit():
+        if args[1] != revision:
+            raise HelpError("The list changed. Refresh before renaming.")
+        name = validate_label(args[2])
+        target_id = int(args[0])
+        for row in records:
+            if row["id"] == target_id:
+                row["label"] = name
+                save_models(path, records, revision)
+                emit("done", id=target_id, label=name)
+                return
+        raise HelpError("That face model no longer exists.")
+    if command == "delete" and len(args) == 2 and args[0].isdigit():
+        if args[1] != revision:
+            raise HelpError("The list changed. Refresh before removing.")
+        remaining = [row for row in records if row["id"] != int(args[0])]
+        if len(remaining) == len(records):
+            raise HelpError("That face model no longer exists.")
+        save_models(path, remaining, revision)
+        emit("done")
+        return
+    if command == "add" and len(args) == 1:
+        name = validate_label(args[0])
+        vector = capture(records, True)
+        not_cancelled()
+        emit("progress", phase="save")
+        records.append({"id": max((row["id"] for row in records), default=-1) + 1,
+                        "label": name, "time": int(time()), "data": [vector]})
+        save_models(path, records, revision)
+        emit("done")
+        return
+    if command == "test" and (not args or (len(args) == 1 and args[0].isdigit())):
+        target_id = int(args[0]) if args else None
+        if target_id is not None:
+            selected = [row for row in records if row["id"] == target_id]
+            if not selected:
+                raise HelpError("That face model no longer exists.")
+            if not any(row["data"] for row in selected):
+                raise HelpError("That face model has no face data.")
+        elif not any(row["data"] for row in records):
+            raise HelpError("Enroll a face first.")
+        match, distance, threshold = capture(records, False, target_id=target_id)
+        emit("match", id=match["id"], label=match["label"],
+             distance=round(distance, 3), threshold=round(threshold, 3))
+        return
+    raise HelpError("Unknown request.")
+
+
+def timed_out(_signal, _frame):
+    raise HelpError("Camera did not respond. Close other apps using the camera and try again.")
+
+
+def cancelled_signal(_signal, _frame):
+    raise HelpError("Scan cancelled.")
+
+
+def main():
+    uid = int(os.environ["PKEXEC_UID"])
+    username = pwd.getpwuid(uid).pw_name
+    if os.geteuid() != 0 or uid < 1000 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", username):
+        raise HelpError("Access to Howdy models was denied.")
+    command = sys.argv[1]
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.umask(0o077)
+    os.chdir("/")
+    state = Path("/run/howdy-manager")
+    state.mkdir(mode=0o700, exist_ok=True)
+    signal.signal(signal.SIGALRM, timed_out)
+    signal.signal(signal.SIGTERM, cancelled_signal)
+    signal.alarm(25)
+    lock = state / f"{uid}.lock"
+    with lock.open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise HelpError("Face Manager is already running another operation.") from None
+        operate(command, sys.argv[2:], Path("/usr/share/dlib") / f"{username}.dat")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except HelpError as error:
+        emit("error", message=str(error))
+        sys.exit(1)
+    except SystemExit as error:
+        emit("error", message="Howdy could not open the camera.")
+        sys.exit(error.code)
+    except Exception:
+        emit("error", message="Howdy could not complete this request.")
+        sys.exit(1)

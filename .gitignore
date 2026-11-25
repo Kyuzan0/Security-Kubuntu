@@ -1,0 +1,43 @@
+# Build & staging artifacts
+/build/
+
+# Large offline dependencies & third-party packages
+/dependensi/
+
+# Test runs, archives, installers, credentials, and root-owned outputs
+/pengujian/hasil/
+/pengujian/arsip/
+
+# Large reverse-engineering dumps & binary caches (keep .md/.txt/.py/.sh)
+/analisis-rea/bukti/
+/analisis-rea/arsip-sesi/*.json
+/analisis-rea/arsip-sesi/*.txt
+/analisis-rea/arsip-sesi/*.log
+/analisis-rea/edge/replay/
+/analisis-rea/edge/webui/
+/analisis-rea/edge/bukti-rea-edge.json
+/analisis-rea/edge-158/display/
+/analisis-rea/edge-158/replay/
+/analisis-rea/edge-158/webui/
+/analisis-rea/edge-158/bukti-rea-lanjutan.json
+/analisis-rea/edge-ida/*.i64
+/analisis-rea/edge-ida/msedge-*
+
+# Windows driver archive & proprietary binaries (keep .inf and text metadata)
+/driver-windows/*.zip
+/driver-windows/**/*.dll
+/driver-windows/**/*.exe
+/driver-windows/**/*.cat
+/driver-windows/**/*.cer
+
+# General build/runtime/editor artifacts
+__pycache__/
+*.py[cod]
+*.kcache
+*.cred
+*.i64
+*.idb
+*.run
+*.deb
+*.swp
+*~

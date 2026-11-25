@@ -1,0 +1,32 @@
+Uji lanjutan autentikasi autofill bawaan Edge di Kubuntu
+
+Dengan fokus pada Microsoft Password Manager bawaan, pengujian membandingkan
+Edge 157.0.4341.60, Stable 158.0.4370.33, dan Canary 160.0.4416.0.
+Paket yang lebih baru diunduh melalui APT dari repositori resmi Microsoft.
+Keduanya dijalankan dari hasil ekstraksi melalui namespace mount pribadi
+dengan sandbox yang disertakan. Semua uji menggunakan layar virtual X11,
+profil terisolasi, dan formulir lokal dengan kredensial sintetis. Mode
+Seccomp renderer tercatat 2 pada setiap uji.
+
+Untuk ketiga versi, konfigurasi profil menyimpan kriteria sign-in perangkat
+dan frekuensi selalu meminta izin. Setelah memilih saran autofill, kedua
+kolom formulir terisi. Kontrol ListEnrolledFingers muncul di pemantauan D-Bus.
+Selama autofill tidak muncul Claim maupun VerifyStart.
+
+Kebijakan manajemen diuji di namespace terpisah pada Stable 158. Edge
+menerima ShowHomeButton sebagai kontrol pembanding. PrimaryPasswordSetting
+dan BiometricAuthenticationBeforeFilling sama-sama dilaporkan Unknown policy.
+Pengisian tetap terjadi setelah opsi verifikasi diaktifkan di UI.
+
+REA menginventarisasi ELF Stable 158 dan Canary 160, serta memeriksa tiga
+resource antarmuka Stable 158. Implementasi penerima autentikasi di C++
+belum terpetakan. Tidak ditemukan konfigurasi asli Edge yang menahan
+autofill sampai ada kecocokan sidik jari pada build Linux yang diuji.
+
+Bukti runtime tersedia di replay/{157,158,canary-160}/hasil.log dan fprintd.log.
+Uji kebijakan tersedia di replay/158-policy/hasil.log dan
+replay/158-policy-detail/hasil.log. Bukti statis REA ada di bukti-rea-lanjutan.json.
+
+Referensi Microsoft:
+https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/primarypasswordsetting
+https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/biometricauthenticationbeforefilling

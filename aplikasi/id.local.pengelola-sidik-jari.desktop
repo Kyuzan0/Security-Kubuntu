@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Fingerprint Manager
+Comment=Manage fingerprints for unlocking your screen and signing in
+Exec=/usr/bin/python3 "/home/sfg14/Documents/Projek/fingerprint-kubuntu/aplikasi/sidik_jari.py"
+Icon=fingerprint
+Terminal=false
+StartupNotify=true
+Categories=Settings;Security;
+Keywords=fingerprint;fprintd;biometric;KDE;
