@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Buka KWallet dengan Sidik Jari
-Comment=Buka dompet KDE dengan sidik jari
+Name=Unlock KWallet with Fingerprint
+Comment=Unlock KDE Wallet using your fingerprint
 Exec=/usr/local/libexec/kwallet-fingerprint-gui
 Icon=kwalletmanager
 Terminal=false

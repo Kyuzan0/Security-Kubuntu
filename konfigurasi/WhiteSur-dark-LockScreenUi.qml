@@ -394,7 +394,7 @@ PlasmaCore.ColorScope {
 
                 actionItems: [
                     ActionButton {
-                        text: qsTr("Sidik Jari")
+                        text: qsTr("Fingerprint")
                         iconSource: "fingerprint"
                         enabled: lockScreenUi.awaitingPassword
                         onClicked: {

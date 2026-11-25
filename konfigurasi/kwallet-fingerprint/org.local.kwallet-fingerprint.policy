@@ -3,8 +3,8 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <action id="org.local.kwallet-fingerprint.unlock">
-    <description>Buka KWallet dengan sidik jari</description>
-    <message>Verifikasi sidik jari diperlukan untuk membuka KWallet</message>
+    <description>Unlock KWallet with fingerprint</description>
+    <message>Fingerprint verification is required to unlock KWallet</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
@@ -14,8 +14,8 @@
     <annotate key="org.freedesktop.policykit.exec.argv1">unlock</annotate>
   </action>
   <action id="org.local.kwallet-fingerprint.configure">
-    <description>Aktifkan buka KWallet dengan sidik jari</description>
-    <message>Otorisasi administrator diperlukan untuk menyegel kunci KWallet ke TPM</message>
+    <description>Enable KWallet fingerprint unlock</description>
+    <message>Administrator authorization is required to seal the KWallet key to TPM</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

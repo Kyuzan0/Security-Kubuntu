@@ -42,10 +42,20 @@ check_ldd() {
 }
 
 echo "=== 1. Sinkronisasi Patch libfprint ==="
-if git -C "$libfprint_src" apply --check --reverse "$patch_file" 2>/dev/null; then
-    echo "  [OK]   patch/libfprint-acer-e340.patch dapat di-reverse-apply ke kode/libfprint"
+if [[ -d "$libfprint_src/.git" ]]; then
+    if git -C "$libfprint_src" apply --check --reverse "$patch_file" 2>/dev/null; then
+        echo "  [OK]   patch/libfprint-acer-e340.patch dapat di-reverse-apply ke kode/libfprint (git)"
+    else
+        echo "  [WARN] patch/libfprint-acer-e340.patch tidak cocok atau belum sinkron dengan kode/libfprint"
+    fi
+elif command -v patch >/dev/null 2>&1; then
+    if patch --dry-run --silent -R -p1 -d "$libfprint_src" -i "$patch_file" >/dev/null 2>&1; then
+        echo "  [OK]   patch/libfprint-acer-e340.patch dapat di-reverse-apply ke kode/libfprint (patch)"
+    else
+        echo "  [WARN] patch/libfprint-acer-e340.patch tidak cocok atau belum sinkron dengan kode/libfprint"
+    fi
 else
-    echo "  [WARN] patch/libfprint-acer-e340.patch tidak cocok atau belum sinkron dengan kode/libfprint"
+    echo "  [SKIP] git (.git) maupun tool patch tidak tersedia"
 fi
 
 echo "=== 2. Hash SHA-256 Biner libfprint & fprintd ==="

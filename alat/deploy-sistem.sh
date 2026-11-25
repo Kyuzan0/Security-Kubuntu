@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( EUID != 0 )); then
+    echo "Jalankan skrip ini dengan sudo: sudo $0" >&2
+    exit 1
+fi
+
+project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+libfprint_so="$project_dir/build/libfprint-sistem/libfprint/libfprint-2.so.2.0.0"
+sddm_login="$project_dir/konfigurasi/sddm/Login.qml"
+lockscreen_ui="$project_dir/konfigurasi/WhiteSur-dark-LockScreenUi.qml"
+kwallet_helper="$project_dir/aplikasi/kwallet-fingerprint/kwallet-fingerprint"
+kwallet_gui="$project_dir/aplikasi/kwallet-fingerprint/kwallet-fingerprint-gui"
+kwallet_pam="$project_dir/konfigurasi/kwallet-fingerprint/kwallet-fingerprint.pam"
+kwallet_policy="$project_dir/konfigurasi/kwallet-fingerprint/org.local.kwallet-fingerprint.policy"
+
+for src in "$libfprint_so" "$sddm_login" "$lockscreen_ui" "$kwallet_helper" "$kwallet_gui" "$kwallet_pam" "$kwallet_policy"; do
+    if [[ ! -f "$src" ]]; then
+        echo "File sumber tidak ditemukan: $src" >&2
+        exit 1
+    fi
+done
+
+install -Dm644 "$libfprint_so" /usr/local/lib/fprintd-acer-e340/libfprint-2.so.2
+install -Dm644 "$sddm_login" /usr/share/sddm/themes/WhiteSur-dark/Login.qml
+install -Dm644 "$lockscreen_ui" /usr/share/plasma/look-and-feel/com.github.vinceliuice.WhiteSur-dark/contents/lockscreen/LockScreenUi.qml
+install -Dm755 "$kwallet_helper" /usr/local/libexec/kwallet-fingerprint
+install -Dm755 "$kwallet_gui" /usr/local/libexec/kwallet-fingerprint-gui
+install -Dm644 "$kwallet_pam" /etc/pam.d/kwallet-fingerprint
+install -Dm644 "$kwallet_policy" /usr/share/polkit-1/actions/org.local.kwallet-fingerprint.policy
+
+systemctl daemon-reload
+systemctl restart fprintd.service
+
+echo "Deploy selesai. Menjalankan audit sinkronisasi:"
+"$project_dir/alat/cek-sinkronisasi.sh"

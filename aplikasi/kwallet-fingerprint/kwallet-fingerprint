@@ -5,6 +5,7 @@ import ctypes
 import fcntl
 import os
 import pwd
+import re
 import resource
 import stat
 import subprocess
@@ -15,10 +16,7 @@ from time import monotonic, sleep
 
 import dbus
 
-ACCOUNT = "sfg14"
 STATE = Path("/var/lib/local-kwallet-fingerprint")
-CREDENTIAL = STATE / "kdewallet.cred"
-CREDENTIAL_NAME = "kwallet-fingerprint-sfg14"
 CREDS = "/usr/bin/systemd-creds"
 WALLET = "kdewallet"
 SERVICE = "org.kde.kwalletd5"
@@ -34,14 +32,14 @@ def prevent_dumps():
         raise OSError("Could not protect process memory")
 
 
-def configure():
+def configure(cred_path, cred_name):
     key = sys.stdin.buffer.read(KEY_LENGTH + 1)
     if len(key) != KEY_LENGTH:
         return 7
 
     result = subprocess.run(
-        [CREDS, "encrypt", "--with-key=host+tpm2", "--tpm2-pcrs=4+7+9",
-         f"--name={CREDENTIAL_NAME}", "-", "-"],
+        [CREDS, "encrypt", "--with-key=host+tpm2", "--tpm2-pcrs=7",
+         f"--name={cred_name}", "-", "-"],
         input=key, capture_output=True, timeout=25,
     )
     if result.returncode or not result.stdout:
@@ -53,7 +51,7 @@ def configure():
             temporary.write(result.stdout)
             temporary.flush()
             os.fsync(temporary.fileno())
-            os.replace(pending, CREDENTIAL)
+            os.replace(pending, cred_path)
         finally:
             pending.unlink(missing_ok=True)
     return 0
@@ -101,12 +99,12 @@ def open_as_account(account, key):
     return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 6
 
 
-def unlock(account):
-    if not CREDENTIAL.is_file():
+def unlock(account, cred_path, cred_name):
+    if not cred_path.is_file():
         return 3
 
     check = subprocess.run(
-        ["/usr/bin/pamtester", "kwallet-fingerprint", ACCOUNT, "authenticate"],
+        ["/usr/bin/pamtester", "kwallet-fingerprint", account.pw_name, "authenticate"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, timeout=25,
     )
@@ -114,7 +112,7 @@ def unlock(account):
         return 4
 
     result = subprocess.run(
-        [CREDS, "decrypt", f"--name={CREDENTIAL_NAME}", str(CREDENTIAL), "-"],
+        [CREDS, "decrypt", f"--name={cred_name}", str(cred_path), "-"],
         stdin=subprocess.DEVNULL, capture_output=True, timeout=25,
     )
     if result.returncode or len(result.stdout) != KEY_LENGTH:
@@ -137,11 +135,28 @@ def ensure_state_dir(state_dir=STATE, expected_uid=0):
     )
 
 
+def resolve_account():
+    raw_uid = os.environ.get("PKEXEC_UID", "")
+    try:
+        uid = int(raw_uid)
+    except ValueError:
+        return None
+    if uid < 1000:
+        return None
+    try:
+        account = pwd.getpwuid(uid)
+    except KeyError:
+        return None
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", account.pw_name):
+        return None
+    return account
+
+
 def main():
     if os.geteuid() != 0 or len(sys.argv) != 2:
         return 2
-    account = pwd.getpwnam(ACCOUNT)
-    if os.environ.get("PKEXEC_UID") != str(account.pw_uid):
+    account = resolve_account()
+    if account is None:
         return 2
 
     prevent_dumps()
@@ -149,16 +164,18 @@ def main():
     os.chdir("/")
     if not ensure_state_dir():
         return 7
+    cred_path = STATE / f"kdewallet-{account.pw_name}.cred"
+    cred_name = f"kwallet-fingerprint-{account.pw_name}"
     command = sys.argv[1]
-    with (STATE / "lock").open("a") as lock:
+    with (STATE / f"{account.pw_name}.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 9
         if command == "configure":
-            return configure()
+            return configure(cred_path, cred_name)
         if command == "unlock":
-            return unlock(account)
+            return unlock(account, cred_path, cred_name)
     return 2
 
 

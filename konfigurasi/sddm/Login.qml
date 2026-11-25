@@ -148,7 +148,7 @@ SessionManagementScreen {
         iconSize: PlasmaCore.Units.gridUnit * 2
         fontSize: loginScreen.fontSize - 1
         iconSource: "fingerprint"
-        text: loginScreen.checkingBiometrics ? qsTr("Tempelkan jari pada sensor") : qsTr("Sidik Jari / Wajah")
+        text: loginScreen.checkingBiometrics ? qsTr("Touch the fingerprint sensor") : qsTr("Fingerprint / Face")
         enabled: !loginScreen.checkingBiometrics && loginScreen.loginUsername.length > 0
         onClicked: loginScreen.startLogin(true)
     }
