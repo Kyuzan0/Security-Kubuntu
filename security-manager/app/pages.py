@@ -160,6 +160,11 @@ class DashboardPage(QWidget):
         cam_name = info.get("camera_name") or "Howdy Camera"
         self.face_detail.setText(f"{cam_name}\n{n} enrolled face(s)")
 
+    def update_face_error(self, message: str, cancelled: bool = False):
+        self.face_badge.setText("Cancelled" if cancelled else "Unavailable")
+        update_badge(self.face_badge, "muted" if cancelled else "error")
+        self.face_detail.setText(message)
+
     def update_kwallet(self, wallet_ok: bool, wallet_msg: str, fp_ready: bool):
         if not wallet_ok:
             self.kw_badge.setText("Unsupported")
@@ -762,7 +767,7 @@ class PolicyPage(QWidget):
         self.howdy_banner_label = label("", "warning", True)
         hb_layout.addWidget(self.howdy_banner_label, 1)
         self.enable_howdy_btn = button("Enable Howdy Config")
-        self.enable_howdy_btn.clicked.connect(lambda: self.client.set_howdy_flag("disabled", False))
+        self.enable_howdy_btn.clicked.connect(self.client.enable_howdy)
         hb_layout.addWidget(self.enable_howdy_btn)
         self.howdy_banner.hide()
         page.addWidget(self.howdy_banner)
@@ -852,7 +857,6 @@ class PolicyPage(QWidget):
         fp_cb, face_cb, _ = self._controls[svc]
         fp = fp_cb.isChecked()
         face = face_cb.isChecked()
-        self._pending_sudo_sync = (fp, face) if svc == "sudo" else None
         self.set_notice(f"Updating {svc} PAM policy…", "status")
         self.client.set_policy(svc, fp, face)
 
@@ -877,11 +881,6 @@ class PolicyPage(QWidget):
         update_role(self.message, role)
 
     def _on_finished(self, ok, message, _payload):
-        if ok and self._pending_sudo_sync is not None:
-            fp, face = self._pending_sudo_sync
-            self._pending_sudo_sync = None
-            self.client.set_policy("sudo-i", fp, face)
-            return
         self._pending_sudo_sync = None
         self.set_notice(message, "success" if ok else "error")
         self.reload()
@@ -970,6 +969,8 @@ class KWalletPage(QWidget):
     def configure(self):
         if self.runner.busy or self.sensor_mutex.is_locked():
             return
+        self.sensor_mutex.lock("kwallet")
+        self._update_buttons()
         password, accepted = QInputDialog.getText(
             self,
             "Enable Fingerprint Unlock",
@@ -977,10 +978,14 @@ class KWalletPage(QWidget):
             QLineEdit.Password,
         )
         if not accepted or not password:
+            self.sensor_mutex.unlock()
+            self._update_buttons()
             return
         try:
             key = KWalletRunner.derive_key(password)
         except Exception as exc:
+            self.sensor_mutex.unlock()
+            self._update_buttons()
             self.result_label.setText(str(exc))
             update_role(self.result_label, "error")
             self.result_label.show()
@@ -990,7 +995,9 @@ class KWalletPage(QWidget):
         self.result_label.setText("Approve administrator authorization to seal the key…")
         update_role(self.result_label, "status")
         self.result_label.show()
-        self.runner.start_configure(key)
+        if not self.runner.start_configure(key):
+            self.sensor_mutex.unlock()
+            self._update_buttons()
 
     def unlock(self):
         if self.runner.busy or self.sensor_mutex.is_locked():
@@ -1000,9 +1007,14 @@ class KWalletPage(QWidget):
         self.result_label.setText("Place an enrolled finger on the sensor…")
         update_role(self.result_label, "status")
         self.result_label.show()
-        self.runner.start_unlock()
+        if not self.runner.start_unlock():
+            self.sensor_mutex.unlock()
+            self._update_buttons()
 
     def _on_finished(self, _op, ok, message):
+        if self.sensor_mutex.owner == "kwallet":
+            self.sensor_mutex.unlock()
+        self._update_buttons()
         self.result_label.setText(message)
         update_role(self.result_label, "success" if ok else "error")
         self.result_label.show()

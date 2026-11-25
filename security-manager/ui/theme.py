@@ -1,9 +1,12 @@
 """Unified QSS theme and widget factory helpers for Security Manager."""
 
+from pathlib import Path
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QFrame, QLabel, QPushButton
 
-STYLE = """
+_CHECK_ICON = (Path(__file__).resolve().parents[1] / "icons" / "check.svg").as_posix()
+
+_STYLE_TEMPLATE = """
 QWidget { color: #f1eff8; font: 14px "Noto Sans"; }
 QMainWindow, QDialog, QMessageBox { background: #171720; }
 QLabel { background: transparent; }
@@ -65,7 +68,7 @@ QCheckBox::indicator {
     border: 1px solid #4d4966; background: #282738;
 }
 QCheckBox::indicator:checked {
-    background: #c1b9fb; border-color: #c1b9fb;
+    background: #c1b9fb; border-color: #c1b9fb; image: url("__CHECK_ICON__");
 }
 QCheckBox::indicator:disabled {
     background: #22212e; border-color: #353444;
@@ -78,6 +81,13 @@ QScrollBar:vertical { background: transparent; width: 8px; }
 QScrollBar::handle:vertical { background: #504d66; border-radius: 4px; min-height: 27px; }
 QScrollBar::sub-line:vertical, QScrollBar::add-line:vertical { height: 0; }
 """
+
+
+def build_style() -> str:
+    return _STYLE_TEMPLATE.replace("__CHECK_ICON__", _CHECK_ICON)
+
+
+STYLE = build_style()
 
 
 def set_prop(widget, prop, value):

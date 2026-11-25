@@ -1,4 +1,0 @@
-#%PAM-1.0
-auth requisite pam_succeed_if.so uid >= 1000 quiet
-auth required pam_fprintd.so max-tries=1 timeout=10
-account required pam_deny.so

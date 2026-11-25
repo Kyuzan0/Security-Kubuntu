@@ -129,6 +129,7 @@ SessionManagementScreen {
         font.pointSize: Math.max(8, mainBlockRoot.fontSize - 2)
         color: Qt.rgba(1, 1, 1, 0.82)
         horizontalAlignment: Text.AlignHCenter
+        visible: text.length > 0
         text: {
             if (mainBlockRoot.biometricMode === "fingerprint") {
                 return qsTr("Touch sensor to unlock…")
@@ -145,7 +146,7 @@ SessionManagementScreen {
             if (mainBlockRoot.faceIdEnabled) {
                 return qsTr("Face ID or Enter Password")
             }
-            return qsTr("Enter Password")
+            return ""
         }
     }
 

@@ -6,8 +6,13 @@ import shutil
 import sys
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+APP_DIR = Path(__file__).resolve().parents[1]
+LOCAL_FP_DIR = APP_DIR / "backends"
 FP_APP_DIR = ROOT_DIR / "fingerprint" / "aplikasi"
-if str(FP_APP_DIR) not in sys.path:
+if (LOCAL_FP_DIR / "fprint_backend.py").is_file():
+    if str(LOCAL_FP_DIR) not in sys.path:
+        sys.path.insert(0, str(LOCAL_FP_DIR))
+elif str(FP_APP_DIR) not in sys.path:
     sys.path.insert(0, str(FP_APP_DIR))
 
 from finger_names import FingerNames, MAX_NAME_LENGTH  # noqa: E402

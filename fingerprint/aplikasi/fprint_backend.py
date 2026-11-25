@@ -140,7 +140,7 @@ class FingerprintService(QObject):
         self._verify_lift_timer.setSingleShot(True)
         self._verify_lift_timer.timeout.connect(self._start_verification)
         self._pump = QTimer(self)
-        self._pump.setInterval(25)
+        self._pump.setInterval(250)
         self._pump.timeout.connect(self._dispatch)
         self._pump.start()
 
@@ -158,6 +158,7 @@ class FingerprintService(QObject):
 
     def _set_operation(self, operation):
         self.operation = operation
+        self._pump.setInterval(25 if self.busy else 250)
         self.busy_changed.emit(self.busy)
 
     def _call(self, path, interface, name, callback, *args):

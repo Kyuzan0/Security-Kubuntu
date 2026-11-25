@@ -47,8 +47,8 @@ while [[ $# -gt 0 ]]; do
         --rollback)
             shift
             rollback_target=${1:-}
-            if [[ -z "$rollback_target" ]]; then
-                echo "Error: --rollback membutuhkan nama snapshot (misal: baseline atau 20261126-053000)" >&2
+            if [[ ! "$rollback_target" =~ ^(baseline|[0-9]{8}-[0-9]{6})$ ]]; then
+                echo "Error: nama snapshot rollback tidak valid: ${rollback_target:-<kosong>}" >&2
                 exit 1
             fi
             ;;
@@ -142,8 +142,8 @@ backup_system_files() {
 
 do_rollback() {
     local snap_dir="$backup_root/$rollback_target"
-    if [[ ! -d "$snap_dir" ]]; then
-        echo "Snapshot tidak ditemukan: $snap_dir" >&2
+    if [[ -L "$snap_dir" || ! -d "$snap_dir" ]]; then
+        echo "Snapshot tidak ditemukan atau tidak valid: $snap_dir" >&2
         exit 1
     fi
     echo "Memulihkan snapshot dari: $snap_dir"
@@ -151,11 +151,9 @@ do_rollback() {
     while IFS= read -r -d '' src; do
         rel=${src#"$snap_dir"/}
         dst="/$rel"
-        run_cmd install -Dm644 "$src" "$dst"
+        run_cmd mkdir -p "$(dirname -- "$dst")"
+        run_cmd cp -a "$src" "$dst"
     done < <(find "$snap_dir" -type f -print0)
-    for exec_bin in /usr/local/libexec/pam-biometric-route /usr/local/libexec/howdy-manager-helper /usr/local/libexec/kwallet-fingerprint /usr/local/libexec/kwallet-fingerprint-gui /usr/local/libexec/security-policy-helper /usr/local/lib/fprintd-acer-e340/fprintd; do
-        [[ -f "$exec_bin" ]] && run_cmd chmod 755 "$exec_bin"
-    done
     run_cmd systemctl daemon-reload
     run_cmd systemctl restart fprintd.service || true
     echo "Rollback selesai."
@@ -219,12 +217,26 @@ if (( mode_app )); then
     install_file 644 "$root_dir/security-manager/icons/id.local.security-manager.svg" /usr/share/icons/hicolor/scalable/apps/id.local.security-manager.svg
 
     if (( dry_run )); then
-        echo "[dry-run] Tulis /usr/local/bin/security-manager -> $root_dir/security-manager/security_manager.py"
+        echo "[dry-run] Salin paket aplikasi ke /usr/local/lib/security-manager/"
+        echo "[dry-run] Tulis /usr/local/bin/security-manager -> /usr/local/lib/security-manager/security_manager.py"
         echo "[dry-run] Render /usr/share/applications/id.local.security-manager.desktop"
     else
-        cat > /usr/local/bin/security-manager <<EOF
+        app_dst="/usr/local/lib/security-manager"
+        rm -rf "$app_dst"
+        mkdir -p "$app_dst/app" "$app_dst/ui" "$app_dst/backends" "$app_dst/policy-helper" "$app_dst/icons"
+        install -Dm755 "$root_dir/security-manager/security_manager.py" "$app_dst/security_manager.py"
+        install -Dm644 "$root_dir/security-manager/app/"*.py "$app_dst/app/"
+        install -Dm644 "$root_dir/security-manager/ui/"*.py "$app_dst/ui/"
+        install -Dm644 "$root_dir/security-manager/backends/"*.py "$app_dst/backends/"
+        install -Dm644 "$root_dir/fingerprint/aplikasi/fprint_backend.py" "$app_dst/backends/fprint_backend.py"
+        install -Dm644 "$root_dir/fingerprint/aplikasi/finger_names.py" "$app_dst/backends/finger_names.py"
+        install -Dm644 "$root_dir/security-manager/policy-helper/pam_generator.py" "$app_dst/policy-helper/pam_generator.py"
+        install -Dm644 "$root_dir/security-manager/icons/id.local.security-manager.svg" "$app_dst/icons/id.local.security-manager.svg"
+        install -Dm644 "$root_dir/security-manager/icons/check.svg" "$app_dst/icons/check.svg"
+
+        cat > /usr/local/bin/security-manager <<'EOF'
 #!/bin/sh
-exec /usr/bin/python3 "$root_dir/security-manager/security_manager.py" "\$@"
+exec /usr/bin/python3 /usr/local/lib/security-manager/security_manager.py "$@"
 EOF
         chmod 755 /usr/local/bin/security-manager
         sed "s|@EXEC@|/usr/local/bin/security-manager|g" \

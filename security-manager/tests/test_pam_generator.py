@@ -57,6 +57,32 @@ class PamGeneratorTests(unittest.TestCase):
         errors = pg.validate_pam_stack("sddm", bad)
         self.assertTrue(any("out of bounds" in e for e in errors))
 
+    def test_validator_rejects_pam_permit_before_password_auth(self):
+        bad = (
+            "auth sufficient pam_permit.so\n"
+            "auth [success=1 default=ignore] pam_unix.so\n"
+            "auth requisite pam_deny.so\n"
+            "auth required pam_permit.so\n"
+        )
+        errors = pg.validate_pam_stack("sddm", bad)
+        self.assertTrue(any("pam_permit.so" in e for e in errors))
+
+    def test_single_sensor_routing_modes(self):
+        fp_only = pg.generate_pam("sddm", fingerprint=True, face=False)
+        self.assertIn("pam-biometric-route empty-only", fp_only)
+        self.assertNotIn("pam-biometric-route face", fp_only)
+
+        face_only = pg.generate_pam("kde", fingerprint=False, face=True)
+        self.assertIn("pam-biometric-route face-only", face_only)
+        self.assertNotIn("pam_fprintd.so", face_only)
+
+    def test_merge_ini_updates_howdy_core_section(self):
+        existing = "[core]\ndisabled = true\n\n[debug]\nend_report = false\n"
+        merged = pg.merge_ini_file(existing, "core", {"disabled": "false", "disabled-login": "false"})
+        core_part = merged.split("[debug]")[0]
+        self.assertIn("disabled=false", core_part)
+        self.assertIn("disabled-login=false", core_part)
+
     def test_merge_ini_preserves_existing_keys(self):
         existing = "[General]\nbackground=background.jpeg\ntype=image\n"
         merged = pg.merge_ini_file(

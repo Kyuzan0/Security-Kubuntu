@@ -1,7 +1,6 @@
 #!/usr/bin/python3
 """Declarative PAM stack generator, validator, and INI merger for Security Manager."""
 
-from configparser import ConfigParser
 from pathlib import Path
 import re
 
@@ -94,6 +93,13 @@ def _build_routed_auth_lines(fingerprint: bool, face: bool, sddm_mode: bool) -> 
         ]
 
     has_face_router = fingerprint and face
+    if fingerprint and face:
+        non_bio_mode = "non-biometric"
+    elif fingerprint:
+        non_bio_mode = "empty-only"
+    else:
+        non_bio_mode = "face-only"
+
     # Count lines after pam_unix up to and including pam_deny.so
     # lines_after_unix = 1 (non-biometric) + (1 if has_face_router else 0) + len(biometrics) + 1 (pam_deny)
     lines_to_deny = (1 if has_face_router else 0) + len(biometrics)
@@ -104,7 +110,7 @@ def _build_routed_auth_lines(fingerprint: bool, face: bool, sddm_mode: bool) -> 
         lines.append(f"auth    [success={lines_to_permit} default=ignore] pam_unix.so nullok try_first_pass")
         lines.append(
             f"auth    [success={lines_to_deny} default=ignore] pam_exec.so quiet expose_authtok "
-            f"{PAM_BIOMETRIC_ROUTE} non-biometric"
+            f"{PAM_BIOMETRIC_ROUTE} {non_bio_mode}"
         )
         if has_face_router:
             lines.append(
@@ -120,7 +126,7 @@ def _build_routed_auth_lines(fingerprint: bool, face: bool, sddm_mode: bool) -> 
         lines.append("auth    sufficient                      pam_unix.so nullok try_first_pass")
         lines.append(
             f"auth    [success={lines_to_deny} default=ignore]      pam_exec.so quiet expose_authtok "
-            f"{PAM_BIOMETRIC_ROUTE} non-biometric"
+            f"{PAM_BIOMETRIC_ROUTE} {non_bio_mode}"
         )
         if has_face_router:
             lines.append(
@@ -231,7 +237,12 @@ def validate_pam_stack(service: str, content: str) -> list[str]:
             auth_rules.append(stripped)
 
     total = len(auth_rules)
+    seen_password_auth = False
     for idx, rule in enumerate(auth_rules):
+        if "pam_unix.so" in rule or rule == "@include common-auth":
+            seen_password_auth = True
+        elif "pam_permit.so" in rule and not seen_password_auth:
+            errors.append(f"{service}: pam_permit.so appears before password fallback at auth rule #{idx}")
         for match in re.finditer(r"\b(?:success|default)=(\d+)\b", rule):
             jump = int(match.group(1))
             target = idx + 1 + jump

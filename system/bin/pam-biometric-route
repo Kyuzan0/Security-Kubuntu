@@ -7,5 +7,9 @@ case "$mode:$tok" in
     non-biometric:) exit 1 ;;
     non-biometric:__BIOMETRIC_FACE__) exit 1 ;;
     non-biometric:*) exit 0 ;;
+    empty-only:) exit 1 ;;
+    empty-only:*) exit 0 ;;
+    face-only:__BIOMETRIC_FACE__) exit 1 ;;
+    face-only:*) exit 0 ;;
     *) exit 1 ;;
 esac

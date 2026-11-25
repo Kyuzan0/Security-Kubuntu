@@ -1,8 +1,0 @@
-#!/bin/sh
-set -eu
-mode=${1:-}
-tok=$(dd bs=64 count=1 2>/dev/null | tr -d '\0')
-case "$mode:$tok" in
-    face:__BIOMETRIC_FACE__) exit 0 ;;
-    *) exit 1 ;;
-esac

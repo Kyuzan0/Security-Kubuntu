@@ -67,8 +67,8 @@ Rectangle {
                 anchors.fill: parent
                 source: "images/logo.svg"
                 fillMode: Image.PreserveAspectFit
-                sourceSize.width: width
-                sourceSize.height: height
+                sourceSize.width: width * 2
+                sourceSize.height: height * 2
                 smooth: true
                 visible: false
             }

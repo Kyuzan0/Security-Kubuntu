@@ -6,8 +6,13 @@ import sys
 from PyQt5.QtCore import QObject, QProcess, pyqtSignal
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+APP_DIR = Path(__file__).resolve().parents[1]
+LOCAL_HELPER_DIR = APP_DIR / "policy-helper"
 HELPER_DIR = ROOT_DIR / "security-manager" / "policy-helper"
-if str(HELPER_DIR) not in sys.path:
+if (LOCAL_HELPER_DIR / "pam_generator.py").is_file():
+    if str(LOCAL_HELPER_DIR) not in sys.path:
+        sys.path.insert(0, str(LOCAL_HELPER_DIR))
+elif str(HELPER_DIR) not in sys.path:
     sys.path.insert(0, str(HELPER_DIR))
 
 import pam_generator as pg  # noqa: E402
@@ -41,6 +46,9 @@ class PolicyClient(QObject):
 
     def set_howdy_flag(self, flag: str, value: bool) -> bool:
         return self._run("set-howdy-flag", flag, "1" if value else "0")
+
+    def enable_howdy(self) -> bool:
+        return self._run("enable-howdy")
 
     def recover_baseline(self) -> bool:
         return self._run("recover-baseline")
