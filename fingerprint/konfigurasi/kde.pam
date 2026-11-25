@@ -8,7 +8,7 @@ auth    sufficient                      pam_unix.so nullok try_first_pass
 auth    [success=1 default=ignore]      pam_exec.so quiet expose_authtok /usr/local/libexec/pam-biometric-route face
 
 # Opsi 2: Verifikasi sidik jari setelah percobaan kata sandi.
-auth    sufficient                      pam_fprintd.so max-tries=2 timeout=6
+auth    sufficient                      pam_fprintd.so max-tries=4 timeout=10 debug
 
 # Opsi 3: Pindai wajah setelah percobaan sidik jari (atau langsung dari tombol Face Unlock).
 auth    [success=done default=ignore]   /usr/lib/security/howdy/pam_howdy.so
