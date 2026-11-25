@@ -15,8 +15,10 @@ kwallet_helper="$project_dir/aplikasi/kwallet-fingerprint/kwallet-fingerprint"
 kwallet_gui="$project_dir/aplikasi/kwallet-fingerprint/kwallet-fingerprint-gui"
 kwallet_pam="$project_dir/konfigurasi/kwallet-fingerprint/kwallet-fingerprint.pam"
 kwallet_policy="$project_dir/konfigurasi/kwallet-fingerprint/org.local.kwallet-fingerprint.policy"
+kde_pam="$project_dir/konfigurasi/kde.pam"
+sddm_pam="$project_dir/konfigurasi/sddm/sddm.pam"
 
-for src in "$libfprint_so" "$sddm_login" "$lockscreen_ui" "$kwallet_helper" "$kwallet_gui" "$kwallet_pam" "$kwallet_policy"; do
+for src in "$libfprint_so" "$sddm_login" "$lockscreen_ui" "$kwallet_helper" "$kwallet_gui" "$kwallet_pam" "$kwallet_policy" "$kde_pam" "$sddm_pam"; do
     if [[ ! -f "$src" ]]; then
         echo "File sumber tidak ditemukan: $src" >&2
         exit 1
@@ -30,6 +32,8 @@ install -Dm755 "$kwallet_helper" /usr/local/libexec/kwallet-fingerprint
 install -Dm755 "$kwallet_gui" /usr/local/libexec/kwallet-fingerprint-gui
 install -Dm644 "$kwallet_pam" /etc/pam.d/kwallet-fingerprint
 install -Dm644 "$kwallet_policy" /usr/share/polkit-1/actions/org.local.kwallet-fingerprint.policy
+install -Dm644 "$kde_pam" /etc/pam.d/kde
+install -Dm644 "$sddm_pam" /etc/pam.d/sddm
 
 systemctl daemon-reload
 systemctl restart fprintd.service
